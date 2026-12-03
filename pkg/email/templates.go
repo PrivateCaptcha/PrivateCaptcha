@@ -64,6 +64,7 @@ var (
 			}
 			return val
 		},
+		"formatReportChange": formatReportChange,
 	}
 )
 

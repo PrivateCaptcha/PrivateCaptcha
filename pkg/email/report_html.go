@@ -1,6 +1,11 @@
 package email
 
-import "github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
+)
 
 type PropertyStat struct {
 	Name      string
@@ -61,6 +66,30 @@ type UsageReportContext struct {
 	UTM                    string
 }
 
+type reportChange string
+
+func formatReportChange(change float64) reportChange {
+	// Use the displayed precision to decide whether the change is neutral.
+	formatted := fmt.Sprintf("%+.1f%%", change)
+	if formatted == "+0.0%" || formatted == "-0.0%" {
+		return "0.0%"
+	}
+	return reportChange(formatted)
+}
+
+func (change reportChange) Color(lowerIsBetter bool) string {
+	positive := strings.HasPrefix(string(change), "+")
+	negative := strings.HasPrefix(string(change), "-")
+	switch {
+	case (positive && !lowerIsBetter) || (negative && lowerIsBetter):
+		return "#437540"
+	case positive || negative:
+		return "#c33030"
+	default:
+		return "#888888"
+	}
+}
+
 var (
 	UsageReportTemplate = common.NewEmailTemplate("usage-report", usageReportHTMLTemplate, usageReportTextTemplate, emailFuncs)
 )
@@ -100,17 +129,20 @@ const (
               <tr>
                 <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;color:#000000;text-align:left; font-weight:bold; background-color: #ecf1f7;border-radius:2px 0 0 0">Total Requests</td>
                 <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px dashed #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{.TotalRequests | humanize}}</span></td>
-                <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;border-radius:0 2px 0 0;{{if gt .RequestsChange 0.0}}color:#437540{{else if lt .RequestsChange 0.0}}color:#c33030{{else}}color:#888888{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .RequestsChange 0.0}}+{{end}}{{printf "%.1f" .RequestsChange}}%</span></td>
+                {{- $change := formatReportChange .RequestsChange}}
+                <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;border-radius:0 2px 0 0;color:{{$change.Color false}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
               <tr>
                 <td style="padding:10px 20px;border-left:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;color:#000000;text-align:left; font-weight:bold; background-color: #ecf1f7">Total Verifications</td>
                 <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{.TotalVerifies | humanize}}</span></td>
-                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;{{if gt .VerifiesChange 0.0}}color:#437540{{else if lt .VerifiesChange 0.0}}color:#c33030{{else}}color:#888888{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .VerifiesChange 0.0}}+{{end}}{{printf "%.1f" .VerifiesChange}}%</span></td>
+                {{- $change := formatReportChange .VerifiesChange}}
+                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;color:{{$change.Color false}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
               <tr>
                 <td style="padding:10px 20px;border-left:1px solid #bfbebc;border-bottom:1px {{if not (and .AccountLimit (or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)))}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;color:#000000;text-align:left; font-weight:bold; background-color: #ecf1f7;{{if not (and .AccountLimit (or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)))}}border-radius:0 0 0 2px{{end}}">Verification Rate</td>
                 <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-bottom:1px {{if not (and .AccountLimit (or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)))}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{printf "%.1f" .VerificationRate}}%</span></td>
-                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px {{if not (and .AccountLimit (or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)))}}solid{{else}}dashed{{end}} #bfbebc;font-size:13px;text-align:right;{{if gt .VerificationRateChange 0.0}}color:#437540{{else if lt .VerificationRateChange 0.0}}color:#c33030{{else}}color:#888888{{end}};{{if not (and .AccountLimit (or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)))}}border-radius:0 0 2px 0{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .VerificationRateChange 0.0}}+{{end}}{{printf "%.1f" .VerificationRateChange}}%</span></td>
+                {{- $change := formatReportChange .VerificationRateChange}}
+                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px {{if not (and .AccountLimit (or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)))}}solid{{else}}dashed{{end}} #bfbebc;font-size:13px;text-align:right;color:{{$change.Color false}};{{if not (and .AccountLimit (or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)))}}border-radius:0 0 2px 0{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
               {{- if .AccountLimit}}{{if or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)}}
               <tr>
@@ -125,17 +157,20 @@ const (
               <tr>
                 <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;color:#000000;text-align:left; font-weight:bold; background-color: #ecf1f7;border-radius:2px 0 0 0">Total Submissions</td>
                 <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px dashed #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{.TotalFormSubmissions | humanize}}</span></td>
-                <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;border-radius:0 2px 0 0;{{if gt .FormSubmissionsChange 0.0}}color:#437540{{else if lt .FormSubmissionsChange 0.0}}color:#c33030{{else}}color:#888888{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .FormSubmissionsChange 0.0}}+{{end}}{{printf "%.1f" .FormSubmissionsChange}}%</span></td>
+                {{- $change := formatReportChange .FormSubmissionsChange}}
+                <td style="padding:10px 20px;border-top:1px solid #bfbebc;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;border-radius:0 2px 0 0;color:{{$change.Color false}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
               <tr>
                 <td style="padding:10px 20px;border-left:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;color:#000000;text-align:left; font-weight:bold; background-color: #ecf1f7">Total Errors</td>
                 <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-bottom:1px dashed #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{.TotalFormErrors | humanize}}</span></td>
-                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;{{if gt .FormErrorsChange 0.0}}color:#c33030{{else if lt .FormErrorsChange 0.0}}color:#437540{{else}}color:#888888{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .FormErrorsChange 0.0}}+{{end}}{{printf "%.1f" .FormErrorsChange}}%</span></td>
+                {{- $change := formatReportChange .FormErrorsChange}}
+                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px dashed #bfbebc;font-size:13px;text-align:right;color:{{$change.Color true}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
               <tr>
                 <td style="padding:10px 20px;border-left:1px solid #bfbebc;border-bottom:1px solid #bfbebc;font-size:14px;color:#000000;text-align:left; font-weight:bold; background-color: #ecf1f7;border-radius:0 0 0 2px">Error Rate</td>
                 <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-bottom:1px solid #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{printf "%.1f" .FormErrorRate}}%</span></td>
-                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px solid #bfbebc;font-size:13px;text-align:right;border-radius:0 0 2px 0;{{if gt .FormErrorRateChange 0.0}}color:#c33030{{else if lt .FormErrorRateChange 0.0}}color:#437540{{else}}color:#888888{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .FormErrorRateChange 0.0}}+{{end}}{{printf "%.1f" .FormErrorRateChange}}%</span></td>
+                {{- $change := formatReportChange .FormErrorRateChange}}
+                <td style="padding:10px 20px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px solid #bfbebc;font-size:13px;text-align:right;border-radius:0 0 2px 0;color:{{$change.Color true}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
             </table>
             {{- end}}
@@ -190,7 +225,8 @@ const (
                 <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopProperties) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:left" title="{{.Domain}}">{{truncate .Domain 24}}</td>
                 <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopProperties) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{.Count | humanize}}</span></td>
                 <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopProperties) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{printf "%.1f" .Percent}}%</span></td>
-                <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopProperties) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right;{{if eq $i (sub (len $.TopProperties) 1)}}border-radius:0 0 2px 0;{{end}}{{if gt .Change 0.0}}color:#437540{{else if lt .Change 0.0}}color:#c33030{{else}}color:#888888{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .Change 0.0}}+{{end}}{{printf "%.1f" .Change}}%</span></td>
+                {{- $change := formatReportChange .Change}}
+                <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopProperties) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right;{{if eq $i (sub (len $.TopProperties) 1)}}border-radius:0 0 2px 0;{{end}}color:{{$change.Color false}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
               {{- end}}
             </table>
@@ -219,7 +255,8 @@ const (
                 <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopForms) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:left" title="{{.URL}}">{{truncate .URL 24}}</td>
                 <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopForms) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{.Count | humanize}}</span></td>
                 <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopForms) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{printf "%.1f" .Percent}}%</span></td>
-                <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopForms) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right;{{if eq $i (sub (len $.TopForms) 1)}}border-radius:0 0 2px 0;{{end}}{{if gt .Change 0.0}}color:#437540{{else if lt .Change 0.0}}color:#c33030{{else}}color:#888888{{end}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{if gt .Change 0.0}}+{{end}}{{printf "%.1f" .Change}}%</span></td>
+                {{- $change := formatReportChange .Change}}
+                <td style="padding:12px 16px;border-left:1px dashed #bfbebc;border-right:1px solid #bfbebc;border-bottom:1px {{if eq $i (sub (len $.TopForms) 1)}}solid{{else}}dashed{{end}} #bfbebc;font-size:14px;text-align:right;{{if eq $i (sub (len $.TopForms) 1)}}border-radius:0 0 2px 0;{{end}}color:{{$change.Color false}}"><span style='font-family:Menlo,Monaco,Consolas,"Liberation Mono","Courier New",monospace'>{{$change}}</span></td>
               </tr>
               {{- end}}
             </table>
@@ -248,17 +285,17 @@ const (
 
 Here is your {{.Period}} Private Captcha usage report:
 
-Total Requests: {{.TotalRequests}} ({{if gt .RequestsChange 0.0}}+{{end}}{{printf "%.1f" .RequestsChange}}%)
-Total Verifications: {{.TotalVerifies}} ({{if gt .VerifiesChange 0.0}}+{{end}}{{printf "%.1f" .VerifiesChange}}%)
-Verification Rate: {{printf "%.1f" .VerificationRate}}% ({{if gt .VerificationRateChange 0.0}}+{{end}}{{printf "%.1f" .VerificationRateChange}}%)
+Total Requests: {{.TotalRequests}} ({{formatReportChange .RequestsChange}})
+Total Verifications: {{.TotalVerifies}} ({{formatReportChange .VerifiesChange}})
+Verification Rate: {{printf "%.1f" .VerificationRate}}% ({{formatReportChange .VerificationRateChange}})
 {{- if .AccountLimit}}{{if or (gt .TotalRequests .AccountLimit) (gt .TotalVerifies .AccountLimit)}}
 Account Limit: {{.AccountLimit}}
 {{- end}}{{end}}
 {{- if or .TotalFormSubmissions .PrevFormSubmissions .TotalFormErrors .PrevFormErrors}}
 
-Total Submissions: {{.TotalFormSubmissions}} ({{if gt .FormSubmissionsChange 0.0}}+{{end}}{{printf "%.1f" .FormSubmissionsChange}}%)
-Total Errors: {{.TotalFormErrors}} ({{if gt .FormErrorsChange 0.0}}+{{end}}{{printf "%.1f" .FormErrorsChange}}%)
-Error Rate: {{printf "%.1f" .FormErrorRate}}% ({{if gt .FormErrorRateChange 0.0}}+{{end}}{{printf "%.1f" .FormErrorRateChange}}%)
+Total Submissions: {{.TotalFormSubmissions}} ({{formatReportChange .FormSubmissionsChange}})
+Total Errors: {{.TotalFormErrors}} ({{formatReportChange .FormErrorsChange}})
+Error Rate: {{printf "%.1f" .FormErrorRate}}% ({{formatReportChange .FormErrorRateChange}})
 {{- end}}
 {{- if .SecurityEvents}}
 
@@ -271,14 +308,14 @@ Notable security events:
 
 Top {{len .TopProperties}} properties by requests:
 {{- range .TopProperties}}
-  - {{.Name}} ({{.Domain}}): {{.Count}} requests ({{printf "%.1f" .Percent}}%, {{if gt .Change 0.0}}+{{end}}{{printf "%.1f" .Change}}%)
+  - {{.Name}} ({{.Domain}}): {{.Count}} requests ({{printf "%.1f" .Percent}}%, {{formatReportChange .Change}})
 {{- end}}
 {{- end}}
 {{- if .TopForms}}
 
 Top {{len .TopForms}} forms by submissions:
 {{- range .TopForms}}
-  - {{.Name}} ({{.URL}}): {{.Count}} submissions ({{printf "%.1f" .Percent}}%, {{if gt .Change 0.0}}+{{end}}{{printf "%.1f" .Change}}%)
+  - {{.Name}} ({{.URL}}): {{.Count}} submissions ({{printf "%.1f" .Percent}}%, {{formatReportChange .Change}})
 {{- end}}
 {{- end}}
 

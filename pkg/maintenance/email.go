@@ -160,7 +160,7 @@ func (j *UserEmailNotificationsJob) retrieveTemplate(ctx context.Context,
 	}
 
 	if len(contentText) > 0 {
-		if tplText, err := texttpl.New("NotificationText").Parse(contentText); err != nil {
+		if tplText, err := texttpl.New("NotificationText").Funcs(email.Functions()).Parse(contentText); err != nil {
 			hlog.ErrorContext(ctx, "Failed to parse text template", "name", name, common.ErrAttr(err))
 			return nil, err
 		} else {
