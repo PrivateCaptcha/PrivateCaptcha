@@ -54,7 +54,7 @@ func TestChallengeMapping(t *testing.T) {
 
 type fixedPuzzleDifficulty uint8
 
-func (a fixedPuzzleDifficulty) Difficulty(*leakybucket.AddResult, *leakybucket.AddResult, difficulty.Property, float64) uint8 {
+func (a fixedPuzzleDifficulty) Difficulty(*leakybucket.AddResult, *leakybucket.AddResult, difficulty.Property, leakybucket.PropertyTraffic) uint8 {
 	return uint8(a)
 }
 

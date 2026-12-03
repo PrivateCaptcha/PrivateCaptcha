@@ -10,7 +10,7 @@ import (
 )
 
 type Algorithm interface {
-	Difficulty(propertyData *leakybucket.AddResult, userData *leakybucket.AddResult, property Property, verificationRate float64) uint8
+	Difficulty(propertyData *leakybucket.AddResult, userData *leakybucket.AddResult, property Property, traffic leakybucket.PropertyTraffic) uint8
 }
 
 // Unlike SaaS version, self-hosting installation has no privilege of having enriched (or even aggregated) global
@@ -27,7 +27,7 @@ func NewDifficultyAlgorithm(propertyBucketSize time.Duration) *SelfHostingAlgori
 	}
 }
 
-func (a *SelfHostingAlgorithm) Difficulty(propertyData *leakybucket.AddResult, userData *leakybucket.AddResult, property Property, verificationRate float64) uint8 {
+func (a *SelfHostingAlgorithm) Difficulty(propertyData *leakybucket.AddResult, userData *leakybucket.AddResult, property Property, traffic leakybucket.PropertyTraffic) uint8 {
 	minDifficulty := float64(max(int16(common.MinDifficultyLevel), min(property.Level(), int16(common.MaxDifficultyLevel))))
 
 	growth := growthMultiplier(property.Growth())
@@ -38,7 +38,7 @@ func (a *SelfHostingAlgorithm) Difficulty(propertyData *leakybucket.AddResult, u
 	return a.requestsToDifficulty(userData.CurrLevel,
 		propertyData.CurrLevel,
 		propertyData.LeakRate,
-		verificationRate,
+		traffic.VerificationRate,
 		minDifficulty,
 		growth,
 	)

@@ -82,31 +82,35 @@ func TestDifficultyUsesVerificationRate(t *testing.T) {
 	propertyData := &leakybucket.AddResult{LeakRate: 1.0}
 	userData := &leakybucket.AddResult{}
 
-	neutral := a.Difficulty(propertyData, userData, property, 1.0)
-	imbalanced := a.Difficulty(propertyData, userData, property, 3.0)
+	neutral := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 1.0})
+	imbalanced := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 3.0})
 	if imbalanced <= neutral {
 		t.Errorf("Imbalanced verification difficulty = %d, want greater than neutral difficulty %d", imbalanced, neutral)
 	}
 }
 
 type capturingAlgorithm struct {
-	verificationRate float64
+	traffic leakybucket.PropertyTraffic
 }
 
-func (a *capturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ Property, verificationRate float64) uint8 {
-	a.verificationRate = verificationRate
+func (a *capturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ Property, traffic leakybucket.PropertyTraffic) uint8 {
+	a.traffic = traffic
 	return 100
 }
 
-func TestLevelsForwardsVerificationRate(t *testing.T) {
+func TestLevelsForwardsPropertyTraffic(t *testing.T) {
 	algorithm := &capturingAlgorithm{}
 	levels := NewLevelsEx(nil, algorithm, 1, 5*time.Minute)
 	property := NewStubProperty(1, true, 1, 1, 100, dbgen.DifficultyGrowthMedium)
 
-	levels.DifficultyEx(t.Context(), 1, property, time.Now(), 3.0)
+	traffic := leakybucket.PropertyTraffic{
+		VerificationRate: 3.0,
+		RecentPuzzleRPS:  2.5,
+	}
+	levels.DifficultyEx(t.Context(), 1, property, time.Now(), traffic)
 
-	if algorithm.verificationRate != 3.0 {
-		t.Errorf("Algorithm verification rate = %v, want 3", algorithm.verificationRate)
+	if algorithm.traffic != traffic {
+		t.Errorf("Algorithm traffic = %+v, want %+v", algorithm.traffic, traffic)
 	}
 }
 

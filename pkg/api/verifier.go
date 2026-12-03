@@ -540,8 +540,8 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 		difficultyProperty = rulesPair.Apply(ri, difficultyProperty)
 	}
 
-	verificationRate := v.PropertyStats.VerificationRate(property.ID, tnow)
-	puzzleDifficulty, _, err := levels.DifficultyEx(ctx, fingerprint, difficultyProperty, tnow, verificationRate)
+	traffic := v.PropertyStats.Snapshot(property.ID, tnow)
+	puzzleDifficulty, _, err := levels.DifficultyEx(ctx, fingerprint, difficultyProperty, tnow, traffic)
 	// Solver capability is independent of the supported puzzle wire format.
 	captchaVersion := r.Header.Get(common.HeaderCaptchaVersion)
 	challenge, wireDifficulty, fallback, challengeErr := selectPropertyChallenge(property.Challenge, puzzleDifficulty, captchaVersion, v.argon2IDEnabled())

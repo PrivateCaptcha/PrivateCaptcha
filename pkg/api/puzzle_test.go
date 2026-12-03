@@ -37,7 +37,7 @@ const (
 
 type propertyLevelDifficulty struct{}
 
-func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ float64) uint8 {
+func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic) uint8 {
 	return uint8(property.Level())
 }
 
