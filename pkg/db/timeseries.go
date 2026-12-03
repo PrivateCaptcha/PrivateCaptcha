@@ -116,7 +116,7 @@ func (ts *TimeSeriesDB) Ping(ctx context.Context) error {
 	if ts.Clickhouse == nil {
 		return ErrClickHouseNotConfigured
 	}
-	rows, err := ts.Clickhouse.Query("SELECT 1")
+	rows, err := ts.Clickhouse.QueryContext(ctx, "SELECT 1")
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to execute ping query", common.ErrAttr(err))
 		return err
@@ -134,7 +134,7 @@ func (ts *TimeSeriesDB) Ping(ctx context.Context) error {
 		slog.Log(ctx, common.LevelTrace, "Pinged ClickHouse", "result", v)
 	}
 
-	return nil
+	return rows.Err()
 }
 
 func (ts *TimeSeriesDB) DropCache(ctx context.Context, tag string) error {
@@ -142,7 +142,7 @@ func (ts *TimeSeriesDB) DropCache(ctx context.Context, tag string) error {
 		return ErrInvalidInput
 	}
 
-	_, err := ts.Clickhouse.Exec(fmt.Sprintf("SYSTEM DROP QUERY CACHE TAG '%s'", tag))
+	_, err := ts.Clickhouse.ExecContext(ctx, fmt.Sprintf("SYSTEM DROP QUERY CACHE TAG '%s'", tag))
 	return err
 }
 
@@ -160,7 +160,7 @@ func (ts *TimeSeriesDB) WriteAccessLogBatch(ctx context.Context, records []*comm
 		return ErrMaintenance
 	}
 
-	scope, err := ts.Clickhouse.Begin()
+	scope, err := ts.Clickhouse.BeginTx(ctx, nil)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to begin batch insert", common.ErrAttr(err))
 		return err
@@ -195,7 +195,7 @@ func (ts *TimeSeriesDB) WriteAccessLogBatch(ctx context.Context, records []*comm
 		if expiresAt.IsZero() {
 			expiresAt = time.Unix(0, 0)
 		}
-		_, err = batch.Exec(r.UserID, r.OrgID, r.PropertyID, r.Fingerprint, r.Timestamp.UTC(), r.RuleID,
+		_, err = batch.ExecContext(ctx, r.UserID, r.OrgID, r.PropertyID, r.Fingerprint, r.Timestamp.UTC(), r.RuleID,
 			r.PuzzleID, expiresAt.UTC(), r.IPFamily, r.IPPrefix, r.Browser, r.BrowserMajor, r.OS, r.Device)
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to exec insert for record", common.ErrAttr(err), "index", i)
@@ -224,7 +224,7 @@ func (ts *TimeSeriesDB) WriteVerifyLogBatch(ctx context.Context, records []*comm
 		return ErrMaintenance
 	}
 
-	scope, err := ts.Clickhouse.Begin()
+	scope, err := ts.Clickhouse.BeginTx(ctx, nil)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to begin batch insert", common.ErrAttr(err))
 		return err
@@ -254,7 +254,7 @@ func (ts *TimeSeriesDB) WriteVerifyLogBatch(ctx context.Context, records []*comm
 			expiresAt = time.Unix(0, 0)
 		}
 		verifyClient := common.VerifyClientFromUserAgent(r.UserAgent)
-		_, err = batch.Exec(r.UserID, r.OrgID, r.PropertyID, r.PuzzleID, r.Status, r.Timestamp.UTC(), expiresAt.UTC(), string(verifyClient))
+		_, err = batch.ExecContext(ctx, r.UserID, r.OrgID, r.PropertyID, r.PuzzleID, r.Status, r.Timestamp.UTC(), expiresAt.UTC(), string(verifyClient))
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to exec insert for record", common.ErrAttr(err), "index", i)
 			return err
@@ -282,7 +282,7 @@ func (ts *TimeSeriesDB) WriteFormSubmitBatch(ctx context.Context, records []*com
 		return ErrMaintenance
 	}
 
-	scope, err := ts.Clickhouse.Begin()
+	scope, err := ts.Clickhouse.BeginTx(ctx, nil)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to begin batch insert", common.ErrAttr(err))
 		return err
@@ -296,14 +296,14 @@ func (ts *TimeSeriesDB) WriteFormSubmitBatch(ctx context.Context, records []*com
 		}
 	}()
 
-	batch, err := scope.Prepare(fmt.Sprintf("INSERT INTO %s SETTINGS async_insert = 1, wait_for_async_insert = 1", FormSubmitLogTableName))
+	batch, err := scope.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s SETTINGS async_insert = 1, wait_for_async_insert = 1", FormSubmitLogTableName))
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to prepare insert query", common.ErrAttr(err))
 		return err
 	}
 
 	for i, r := range records {
-		_, err = batch.Exec(r.UserID, r.OrgID, r.FormID, r.Status, r.Timestamp.UTC())
+		_, err = batch.ExecContext(ctx, r.UserID, r.OrgID, r.FormID, r.Status, r.Timestamp.UTC())
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to exec insert for record", common.ErrAttr(err), "index", i)
 			return err
@@ -422,7 +422,7 @@ FROM (
 )
 GROUP BY org_id, ts
 ORDER BY org_id, ts`
-	rows, err := ts.Clickhouse.Query(fmt.Sprintf(query, timeFunction, AccessLogTableName1d, VerifyLogTable1d),
+	rows, err := ts.Clickhouse.QueryContext(ctx, fmt.Sprintf(query, timeFunction, AccessLogTableName1d, VerifyLogTable1d),
 		clickhouse.Named("user_id", strconv.Itoa(int(userID))),
 		clickhouse.Named("timestamp", fromStr))
 	if err != nil {
@@ -883,7 +883,7 @@ WHERE user_id = {user_id:UInt32} AND timestamp >= {from_ts:DateTime} AND timesta
 GROUP BY form_id, org_id
 ORDER BY current_submissions DESC`
 
-	rows, err := ts.Clickhouse.Query(fmt.Sprintf(query, table),
+	rows, err := ts.Clickhouse.QueryContext(ctx, fmt.Sprintf(query, table),
 		clickhouse.Named("user_id", userIDStr),
 		clickhouse.Named("from_ts", fromStr),
 		clickhouse.Named("mid_ts", midStr),
@@ -1083,7 +1083,7 @@ SETTINGS use_query_cache = true, query_cache_nondeterministic_function_handling 
 		fmt.Sprintf(timeFunction, "timestamp"),
 		requestsTable)
 
-	rows, err := ts.Clickhouse.Query(query,
+	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("org_id", strconv.Itoa(int(orgID))),
 		clickhouse.Named("timestamp", timeFrom.Format(time.DateTime)),
 		clickhouse.Named("top_properties_limit", uint32(topPropertiesLimit)))
@@ -1207,7 +1207,7 @@ func (ts *TimeSeriesDB) RetrievePropertyStatsByPeriod(ctx context.Context, orgID
 	}
 	query := buf.String()
 
-	rows, err := ts.Clickhouse.Query(query,
+	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("org_id", strconv.Itoa(int(orgID))),
 		clickhouse.Named("property_id", strconv.Itoa(int(propertyID))),
 		clickhouse.Named("timestamp", timeFrom.Format(time.DateTime)))
@@ -1309,7 +1309,7 @@ func (ts *TimeSeriesDB) RetrieveFormStatsByPeriod(ctx context.Context, orgID, fo
 		fmt.Sprintf(timeFunction, "{timestamp:DateTime}"),
 		interval)
 
-	rows, err := ts.Clickhouse.Query(query,
+	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("org_id", strconv.Itoa(int(orgID))),
 		clickhouse.Named("form_id", strconv.Itoa(int(formID))),
 		clickhouse.Named("timestamp", timeFrom.Format(time.DateTime)))
@@ -1395,7 +1395,7 @@ WHERE record_count = {threshold:UInt32}
 ORDER BY failure_count DESC, form_id ASC
 LIMIT {limit_val:UInt32};`, FormSubmitLogTableName1h)
 
-	rows, err := ts.Clickhouse.Query(query,
+	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("timestamp", time.Now().UTC().Add(-24*time.Hour).Format(time.DateTime)),
 		clickhouse.Named("threshold", strconv.Itoa(threshold)),
 		clickhouse.Named("limit_val", strconv.Itoa(limit)))
@@ -1476,7 +1476,7 @@ func (ts *TimeSeriesDB) RetrievePropertyRuleStatsByPeriod(ctx context.Context, u
 		fmt.Sprintf(timeFunction, "{timestamp:DateTime}"),
 		interval)
 
-	rows, err := ts.Clickhouse.Query(query,
+	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("user_id", strconv.Itoa(int(userID))),
 		clickhouse.Named("org_id", strconv.Itoa(int(orgID))),
 		clickhouse.Named("property_id", strconv.Itoa(int(propertyID))),
@@ -1528,7 +1528,7 @@ WHERE timestamp >= now() - INTERVAL 1 DAY
 GROUP BY property_id
 ORDER BY sum(success_count + failure_count) DESC
 LIMIT %d`
-	rows, err := ts.Clickhouse.Query(fmt.Sprintf(query, VerifyLogTable1d, limit))
+	rows, err := ts.Clickhouse.QueryContext(ctx, fmt.Sprintf(query, VerifyLogTable1d, limit))
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to execute top usage query", common.ErrAttr(err))
 		return nil, err
@@ -1558,7 +1558,7 @@ LIMIT %d`
 func (ts *TimeSeriesDB) lightDelete(ctx context.Context, tables []string, column string, ids string) error {
 	for _, table := range tables {
 		query := fmt.Sprintf("DELETE FROM %s WHERE %s IN (%s)", table, column, ids)
-		if _, err := ts.Clickhouse.Exec(query); err != nil {
+		if _, err := ts.Clickhouse.ExecContext(ctx, query); err != nil {
 			slog.ErrorContext(ctx, "Failed to delete data", "table", table, "column", column, common.ErrAttr(err))
 			return err
 		}
