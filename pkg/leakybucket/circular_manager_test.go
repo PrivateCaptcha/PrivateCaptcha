@@ -38,6 +38,26 @@ func TestCircularBucketManagerReturnsNeutralRateWithoutData(t *testing.T) {
 	}
 }
 
+func TestPropertyTrafficSnapshot(t *testing.T) {
+	const window = 5 * time.Minute
+	t0 := time.Now().Truncate(window)
+	m := NewCircularBucketManager(window)
+	check := func(at time.Duration, rps, verification float64) {
+		t.Helper()
+		got := m.Snapshot(42, t0.Add(at))
+		if got.RecentPuzzleRPS != rps || got.VerificationRate != verification {
+			t.Fatalf("at %s: got %+v; want %g puzzles/s, ratio %g", at, got, rps, verification)
+		}
+	}
+	check(0, 0, 1)
+	m.RecordPuzzles(42, 600, t0)
+	m.RecordVerifications(42, 300, t0)
+	check(window, 2, 2)
+	m.RecordPuzzles(42, 150, t0.Add(window))
+	check(window+window/2, 1.5, 2.5) // weight old puzzles only for RPS
+	check(3*window, 0, 1)
+}
+
 func TestCircularBucketManagerDefersSparseOneSidedRates(t *testing.T) {
 	interval := 5 * time.Minute
 	t0 := time.Date(2026, time.September, 17, 12, 0, 0, 0, time.UTC)

@@ -62,6 +62,7 @@ func TestBackfillLevels(t *testing.T) {
 	buckets := []int{5, 4, 3, 2, 2, 1, 1, 1, 1}
 	nanoseconds := testBucketSize.Nanoseconds()
 	const iterations = 1000
+	neutral := leakybucket.PropertyTraffic{VerificationRate: 1}
 	diffInterval := time.Duration(nanoseconds / iterations)
 
 	for _, bucket := range buckets {
@@ -71,7 +72,7 @@ func TestBackfillLevels(t *testing.T) {
 			fingerprint := fingerprints[rand.Intn(len(fingerprints))]
 			t := btime.Add(time.Duration(i) * diffInterval)
 			recordAccess(fingerprint, t)
-			diff, level, _ = levels.DifficultyEx(ctx, fingerprint, prop, t, 1.0)
+			diff, level, _ = levels.DifficultyEx(ctx, fingerprint, prop, t, neutral)
 			if (i+1)%250 == 0 {
 				slog.Debug("Simulating requests", "difficulty", diff, "level", level, "eventTime", t, "i", i, "bucket", bucket)
 			}
@@ -81,7 +82,7 @@ func TestBackfillLevels(t *testing.T) {
 	fingerprint := common.RandomFingerprint()
 	// reinit diff to neglect effect of other properties
 	recordAccess(fingerprint, tnow)
-	diff, level, _ = levels.DifficultyEx(ctx, fingerprint, prop, tnow, 1.0)
+	diff, level, _ = levels.DifficultyEx(ctx, fingerprint, prop, tnow, neutral)
 
 	if diff == uint8(common.DifficultyLevelSmall) {
 		t.Errorf("Difficulty did not grow: %v", diff)
@@ -95,7 +96,7 @@ func TestBackfillLevels(t *testing.T) {
 
 	// now this should cause the backfill request to be fired
 	recordAccess(fingerprint, tnow)
-	resetDifficulty, resetLevel, _ := levels.DifficultyEx(ctx, fingerprint, prop, tnow, 1.0)
+	resetDifficulty, resetLevel, _ := levels.DifficultyEx(ctx, fingerprint, prop, tnow, neutral)
 	if resetLevel != 1 {
 		t.Errorf("Unexpected level after stats reset: %v", resetLevel)
 	}
@@ -113,7 +114,7 @@ func TestBackfillLevels(t *testing.T) {
 		// give time to backfill difficulty
 		time.Sleep(1 * time.Second)
 		recordAccess(fingerprint, tnow)
-		actualDifficulty, actualLevel, _ = levels.DifficultyEx(ctx, fingerprint, prop, tnow, 1.0)
+		actualDifficulty, actualLevel, _ = levels.DifficultyEx(ctx, fingerprint, prop, tnow, neutral)
 		if actualLevel > minBackfilledLevel {
 			backfilled = true
 			break
