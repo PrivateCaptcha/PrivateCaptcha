@@ -23,8 +23,9 @@ const (
 	KeyFirstSession      SessionKey = 10
 	KeyAdhocNotification SessionKey = 11
 	KeyTip               SessionKey = 12
+	KeyChallengeVerified SessionKey = 13
 	// NOTE: update this when you add new items
-	LastSessionKey SessionKey = KeyTip
+	LastSessionKey SessionKey = KeyChallengeVerified
 )
 
 type SessionValue = interface{}

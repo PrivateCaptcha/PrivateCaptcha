@@ -95,6 +95,11 @@ func (s *Server) completeRegistrationChallenge(
 		s.RedirectError(http.StatusInternalServerError, w, r)
 		return nil, false
 	}
+	if result != nil && result.Outcome == session.TransitionVerificationRequired {
+		if err := sess.Set(ctx, session.KeyChallengeVerified, true); err != nil {
+			slog.ErrorContext(ctx, "Failed to mark registration challenge verified in session", common.ErrAttr(err))
+		}
+	}
 	if result == nil || s.handleChallengeOutcome(w, r, data, result.Outcome) {
 		return nil, false
 	}
