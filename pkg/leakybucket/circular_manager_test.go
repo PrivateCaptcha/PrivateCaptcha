@@ -38,65 +38,6 @@ func TestCircularBucketManagerReturnsNeutralRateWithoutData(t *testing.T) {
 	}
 }
 
-func TestCircularBucketManagerSnapshot(t *testing.T) {
-	interval := time.Minute
-	t0 := time.Date(2026, time.September, 17, 12, 0, 0, 0, time.UTC)
-	manager := NewCircularBucketManager(interval)
-
-	if got, want := manager.Snapshot(42, t0), (PropertyTraffic{VerificationRate: 1}); got != want {
-		t.Fatalf("Snapshot without a bucket = %+v, want %+v", got, want)
-	}
-
-	manager.RecordPuzzles(42, 60, t0)
-	manager.RecordVerifications(42, 30, t0)
-	manager.RecordPuzzles(42, 30, t0.Add(interval))
-	manager.RecordVerifications(42, 15, t0.Add(interval))
-
-	for _, tc := range []struct {
-		name string
-		time time.Time
-		want PropertyTraffic
-	}{
-		{
-			name: "interval boundary",
-			time: t0.Add(interval),
-			want: PropertyTraffic{
-				VerificationRate: 2,
-				RecentPuzzleRPS:  1.5,
-			},
-		},
-		{
-			name: "halfway through interval",
-			time: t0.Add(interval + interval/2),
-			want: PropertyTraffic{
-				VerificationRate: 2,
-				RecentPuzzleRPS:  1,
-			},
-		},
-		{
-			name: "previous interval expired",
-			time: t0.Add(2 * interval),
-			want: PropertyTraffic{
-				VerificationRate: 2,
-				RecentPuzzleRPS:  0.5,
-			},
-		},
-		{
-			name: "all intervals expired",
-			time: t0.Add(3 * interval),
-			want: PropertyTraffic{
-				VerificationRate: 1,
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := manager.Snapshot(42, tc.time); got != tc.want {
-				t.Errorf("Snapshot = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestCircularBucketManagerDefersSparseOneSidedRates(t *testing.T) {
 	interval := 5 * time.Minute
 	t0 := time.Date(2026, time.September, 17, 12, 0, 0, 0, time.UTC)

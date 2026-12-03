@@ -51,18 +51,19 @@ func (m *CircularBucketManager) record(propertyID int32, puzzles, verifications 
 }
 
 func (m *CircularBucketManager) VerificationRate(propertyID int32, tnow time.Time) float64 {
-	return m.Snapshot(propertyID, tnow).VerificationRate
-}
-
-func (m *CircularBucketManager) Snapshot(propertyID int32, tnow time.Time) PropertyTraffic {
-	stats := PropertyTraffic{VerificationRate: 1}
+	rate := 1.0
 	_, _ = m.buckets.Compute(propertyID, func(bucket *CircularBucket, found bool) (*CircularBucket, otter.ComputeOp) {
 		if !found {
 			return nil, otter.CancelOp
 		}
 
-		stats = bucket.Snapshot(tnow)
+		current, previous := bucket.Counts(tnow)
+		puzzles := uint64(current.Puzzles) + uint64(previous.Puzzles)
+		verifications := uint64(current.Verifications) + uint64(previous.Verifications)
+		if puzzles+verifications >= minimumVerificationRateSamples {
+			rate = float64(puzzles) / float64(verifications)
+		}
 		return bucket, otter.WriteOp
 	})
-	return stats
+	return rate
 }

@@ -12,7 +12,6 @@ import (
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
 	db_test "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/tests"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/difficulty"
-	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/leakybucket"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/maintenance"
 )
 
@@ -71,7 +70,7 @@ func gcPropertyDataTestSuite(ctx context.Context, property *dbgen.Property, dele
 			PropertyID:  dp.ID(),
 			Timestamp:   timestamp,
 		})
-		server.Levels.Difficulty(ctx, fingerprint, dp, timestamp, leakybucket.PropertyTraffic{VerificationRate: 1.0})
+		server.Levels.Difficulty(ctx, fingerprint, dp, timestamp, 1.0)
 	}
 
 	// we need to wait for the timeout in the ProcessAccessLog()

@@ -171,15 +171,15 @@ func TestPuzzleRequestStats(t *testing.T) {
 }
 
 type rateCapturingAlgorithm struct {
-	traffic leakybucket.PropertyTraffic
+	verificationRate float64
 }
 
-func (a *rateCapturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ difficulty.Property, traffic leakybucket.PropertyTraffic) uint8 {
-	a.traffic = traffic
+func (a *rateCapturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ difficulty.Property, verificationRate float64) uint8 {
+	a.verificationRate = verificationRate
 	return uint8(common.DifficultyLevelMedium)
 }
 
-func TestPuzzleForRequestUsesPropertyTraffic(t *testing.T) {
+func TestPuzzleForRequestUsesPropertyVerificationRate(t *testing.T) {
 	property := &dbgen.Property{
 		ID:               42,
 		ExternalID:       pgtype.UUID{Valid: true, Bytes: [16]byte{1}},
@@ -206,11 +206,8 @@ func TestPuzzleForRequestUsesPropertyTraffic(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if algorithm.traffic.VerificationRate != 3.0 {
-		t.Errorf("Verification rate passed to difficulty algorithm = %v, want 3", algorithm.traffic.VerificationRate)
-	}
-	if algorithm.traffic.RecentPuzzleRPS <= 0 {
-		t.Errorf("Recent puzzle rate passed to difficulty algorithm = %v, want positive rate", algorithm.traffic.RecentPuzzleRPS)
+	if algorithm.verificationRate != 3.0 {
+		t.Errorf("Verification rate passed to difficulty algorithm = %v, want 3", algorithm.verificationRate)
 	}
 }
 

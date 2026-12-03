@@ -19,10 +19,7 @@ var (
 )
 
 const (
-	// DefaultUserLeakPerMinute is the sustained allowance per fingerprint.
-	DefaultUserLeakPerMinute = 4
-	// Serialized buckets carry their original leak interval. Start fresh on upgrade.
-	userBucketsCacheFilename      = "user_buckets_v2.gob"
+	userBucketsCacheFilename      = "user_buckets.gob"
 	defaultBackpressureTimeout    = 10 * time.Millisecond
 	propertyBackfillIntervalCount = 12
 )
@@ -54,7 +51,10 @@ func NewLevelsEx(timeSeries common.TimeSeriesStore, algorithm Algorithm, batchSi
 		maxUserBuckets     = 1_000_000
 		maxPropertyBuckets = 100_000
 		userBucketCap      = math.MaxUint32
-		userBucketSize     = time.Minute / DefaultUserLeakPerMinute
+		// user worst case: everybody in the private network (VPN, BigCorp internal) access single resource (survey, login)
+		// estimate: 12 "free" requests per minute should be "enough for everybody" (tm), after that difficulty grows
+		userLeakRatePerMinute = 12
+		userBucketSize        = time.Minute / userLeakRatePerMinute
 	)
 
 	levels := &Levels{
@@ -112,7 +112,11 @@ func (l *Levels) StopBackfill() {
 	l.backfillCancel()
 }
 
-func (l *Levels) DifficultyEx(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, traffic leakybucket.PropertyTraffic) (uint8, leakybucket.TLevel, error) {
+func (l *Levels) DifficultyEx(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, verificationRate float64) (uint8, leakybucket.TLevel, error) {
+	return l.difficultyEx(ctx, fingerprint, p, tnow, verificationRate)
+}
+
+func (l *Levels) difficultyEx(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, verificationRate float64) (uint8, leakybucket.TLevel, error) {
 	propertyAddResult := l.propertyBuckets.Add(p.ID(), 1, tnow)
 	var backfillErr error
 	if !propertyAddResult.Found {
@@ -121,13 +125,13 @@ func (l *Levels) DifficultyEx(ctx context.Context, fingerprint common.TFingerpri
 
 	userAddResult := l.userBuckets.Add(fingerprint, 1, tnow)
 
-	difficulty := l.algorithm.Difficulty(&propertyAddResult, &userAddResult, p, traffic)
+	difficulty := l.algorithm.Difficulty(&propertyAddResult, &userAddResult, p, verificationRate)
 
 	return difficulty, propertyAddResult.CurrLevel, backfillErr
 }
 
-func (l *Levels) Difficulty(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, traffic leakybucket.PropertyTraffic) uint8 {
-	diff, _, _ := l.DifficultyEx(ctx, fingerprint, p, tnow, traffic)
+func (l *Levels) Difficulty(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, verificationRate float64) uint8 {
+	diff, _, _ := l.DifficultyEx(ctx, fingerprint, p, tnow, verificationRate)
 	return diff
 }
 
