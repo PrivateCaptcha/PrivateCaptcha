@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	maxUserIDLen    = 64
-	maxProductIDLen = 100
+	MaxUserIDLen    = 64
+	MaxProductIDLen = 100
 )
 
 var (
@@ -113,7 +113,7 @@ func (lm *LicenseMessage) UnmarshalBinary(data []byte) error {
 
 	// userID {
 	userIDLen := binary.LittleEndian.Uint32(data[offset : offset+4])
-	if userIDLen > maxUserIDLen {
+	if userIDLen > MaxUserIDLen {
 		return errInvalidLicenseMessageFormat
 	}
 	offset += 4
@@ -134,7 +134,7 @@ func (lm *LicenseMessage) UnmarshalBinary(data []byte) error {
 		return io.ErrShortBuffer
 	}
 	productIDLen := binary.LittleEndian.Uint32(data[offset : offset+4])
-	if productIDLen > maxProductIDLen {
+	if productIDLen > MaxProductIDLen {
 		return errInvalidLicenseMessageFormat
 	}
 	offset += 4
