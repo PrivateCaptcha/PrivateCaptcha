@@ -1,11 +1,8 @@
 package license
 
 import (
-	"crypto"
 	"crypto/ed25519"
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
@@ -63,14 +60,14 @@ func TestLicenseActivation(t *testing.T) {
 	}
 }
 
-func TestRSAActivation(t *testing.T) {
+func TestMLDSA44Activation(t *testing.T) {
 	t.Parallel()
 
-	key, err := rsa.GenerateKey(rand.Reader, 4096)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA44())
 	if err != nil {
 		t.Fatal(err)
 	}
-	der, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
+	der, err := x509.MarshalPKIXPublicKey(key.PublicKey())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,14 +78,14 @@ func TestRSAActivation(t *testing.T) {
 	}
 	keys, err := loadActivationKeys(t.Context(), fstest.MapFS{
 		"public.keys":   {Data: fmt.Appendf(nil, `[{"KeyID":41,"KeyData":%q}]`, base64.StdEncoding.EncodeToString(edKey))},
-		"public-2.keys": {Data: fmt.Appendf(nil, `[{"KeyID":%d,"KeyType":"rsa","KeyData":%q}]`, keyID, base64.StdEncoding.EncodeToString(der))},
+		"public-2.keys": {Data: fmt.Appendf(nil, `[{"KeyID":%d,"KeyType":"mldsa44","KeyData":%q}]`, keyID, base64.StdEncoding.EncodeToString(der))},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := findKeyByID(keys, 41)
 	if err != nil || !edKey.Equal(legacy.Data) {
-		t.Fatalf("legacy key was not loaded alongside the RSA key: %v", err)
+		t.Fatalf("legacy key was not loaded alongside the ML-DSA-44 key: %v", err)
 	}
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -102,23 +99,27 @@ func TestRSAActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	digest := sha256.Sum256(payload)
 	for _, tc := range []struct {
-		name       string
-		saltLength int
-		tamper     bool
-		verifyAt   time.Time
-		wantErr    error
+		name           string
+		signingContext string
+		tamper         bool
+		truncate       bool
+		verifyAt       time.Time
+		wantErr        error
 	}{
-		{name: "valid", saltLength: 32, verifyAt: now},
-		{name: "expired", saltLength: 32, verifyAt: now.Add(2 * time.Hour), wantErr: errActivationExpired},
-		{name: "tampered", saltLength: 32, tamper: true, verifyAt: now, wantErr: errActivationSignature},
-		{name: "incorrect PSS salt length", saltLength: 31, verifyAt: now, wantErr: errActivationSignature},
+		{name: "valid", verifyAt: now},
+		{name: "expired", verifyAt: now.Add(2 * time.Hour), wantErr: errActivationExpired},
+		{name: "tampered message", tamper: true, verifyAt: now, wantErr: errActivationSignature},
+		{name: "truncated signature", truncate: true, verifyAt: now, wantErr: errActivationSignature},
+		{name: "incorrect signing context", signingContext: "other protocol", verifyAt: now, wantErr: errActivationSignature},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			signature, err := rsa.SignPSS(rand.Reader, key, crypto.SHA256, digest[:], &rsa.PSSOptions{SaltLength: tc.saltLength})
+			signature, err := key.Sign(nil, payload, &mldsa.Options{Context: tc.signingContext})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.truncate {
+				signature = signature[:len(signature)-1]
 			}
 			msg := payload
 			if tc.tamper {

@@ -23,8 +23,9 @@ type hardcodedKey struct {
 }
 
 const (
-	packedRSA byte = iota + 1
-	packedEd25519
+	// Tag 1 was used by the unreleased RSA format.
+	packedEd25519 byte = 2
+	packedMLDSA44 byte = 3
 )
 
 func (k hardcodedKey) pack() ([]byte, error) {
@@ -46,8 +47,8 @@ func (k hardcodedKey) pack() ([]byte, error) {
 			return nil, fmt.Errorf("untyped key %d exceeds the legacy size limit", k.KeyID)
 		}
 		record = append(record, byte(len(data)))
-	case "rsa":
-		record = binary.LittleEndian.AppendUint16(append(record, 0, packedRSA), uint16(len(data)))
+	case "mldsa44":
+		record = binary.LittleEndian.AppendUint16(append(record, 0, packedMLDSA44), uint16(len(data)))
 	case "ed25519":
 		record = binary.LittleEndian.AppendUint16(append(record, 0, packedEd25519), uint16(len(data)))
 	default:
@@ -173,8 +174,8 @@ func unpackKeys(data []byte) ([]hardcodedKey, error) {
 				return nil, io.ErrUnexpectedEOF
 			}
 			switch data[0] {
-			case packedRSA:
-				keyType = "rsa"
+			case packedMLDSA44:
+				keyType = "mldsa44"
 			case packedEd25519:
 				keyType = "ed25519"
 			default:

@@ -2,6 +2,8 @@ package license
 
 import (
 	"crypto/ed25519"
+	"crypto/mldsa"
+	"crypto/x509"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -49,6 +51,18 @@ func TestLoadActivationKeysRejectsInvalidSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := fmt.Sprintf(`{"KeyID":42,"KeyData":%q}`, base64.StdEncoding.EncodeToString(pubKey))
+	wrongParams, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongParamsDER, err := x509.MarshalPKIXPublicKey(wrongParams.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	edDER, err := x509.MarshalPKIXPublicKey(pubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name    string
@@ -78,9 +92,23 @@ func TestLoadActivationKeysRejectsInvalidSets(t *testing.T) {
 			wantErr: errInvalidActivationKey,
 		},
 		{
-			name: "invalid RSA public key",
+			name: "malformed ML-DSA-44 public key",
 			files: fstest.MapFS{
-				"public.keys": {Data: []byte(`[{"KeyID":43,"KeyType":"rsa","KeyData":"AQ=="}]`)},
+				"public.keys": {Data: []byte(`[{"KeyID":43,"KeyType":"mldsa44","KeyData":"AQ=="}]`)},
+			},
+			wantErr: errInvalidActivationKey,
+		},
+		{
+			name: "ML-DSA-65 key labeled ML-DSA-44",
+			files: fstest.MapFS{
+				"public.keys": {Data: fmt.Appendf(nil, `[{"KeyID":43,"KeyType":"mldsa44","KeyData":%q}]`, base64.StdEncoding.EncodeToString(wrongParamsDER))},
+			},
+			wantErr: errInvalidActivationKey,
+		},
+		{
+			name: "Ed25519 key labeled ML-DSA-44",
+			files: fstest.MapFS{
+				"public.keys": {Data: fmt.Appendf(nil, `[{"KeyID":43,"KeyType":"mldsa44","KeyData":%q}]`, base64.StdEncoding.EncodeToString(edDER))},
 			},
 			wantErr: errInvalidActivationKey,
 		},

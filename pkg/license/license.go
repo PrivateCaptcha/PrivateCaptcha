@@ -5,8 +5,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
-	"crypto/rsa"
-	"crypto/sha256"
+	"crypto/mldsa"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -32,16 +31,15 @@ var (
 
 type ActivationKey struct {
 	ID   int
-	Data crypto.PublicKey // ed25519.PublicKey or *rsa.PublicKey
+	Data crypto.PublicKey // ed25519.PublicKey or *mldsa.PublicKey with ML-DSA-44 parameters
 }
 
 func (k *ActivationKey) verify(message, signature []byte) bool {
 	switch key := k.Data.(type) {
 	case ed25519.PublicKey:
 		return len(key) == ed25519.PublicKeySize && ed25519.Verify(key, message, signature)
-	case *rsa.PublicKey:
-		digest := sha256.Sum256(message)
-		return rsa.VerifyPSS(key, crypto.SHA256, digest[:], signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
+	case *mldsa.PublicKey:
+		return mldsa.Verify(key, message, signature, nil) == nil && key.Parameters() == mldsa.MLDSA44()
 	default:
 		return false
 	}

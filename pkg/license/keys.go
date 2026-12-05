@@ -3,7 +3,7 @@ package license
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rsa"
+	"crypto/mldsa"
 	"crypto/x509"
 	"embed"
 	"encoding/base64"
@@ -15,8 +15,6 @@ import (
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 )
-
-const rsaKeyBits = 4096
 
 var (
 	errReadActivationKeys       = errors.New("failed to read activation keys")
@@ -58,19 +56,15 @@ func activationKeys(ctx context.Context, fileName string, hardcodedKeys []*hardc
 				ID:   k.KeyID,
 				Data: ed25519.PublicKey(publicKey),
 			})
-		case "rsa":
+		case "mldsa44":
 			parsed, err := x509.ParsePKIXPublicKey(publicKey)
 			if err != nil {
-				logger.ErrorContext(ctx, "Failed to parse RSA activation key", "keyID", k.KeyID, common.ErrAttr(err))
+				logger.ErrorContext(ctx, "Failed to parse ML-DSA-44 activation key", "keyID", k.KeyID, common.ErrAttr(err))
 				return nil, errInvalidActivationKey
 			}
-			key, ok := parsed.(*rsa.PublicKey)
-			if !ok {
-				logger.ErrorContext(ctx, "Expected an RSA public key", "keyID", k.KeyID)
-				return nil, errInvalidActivationKey
-			}
-			if bits := key.N.BitLen(); bits != rsaKeyBits {
-				logger.ErrorContext(ctx, "Invalid RSA activation key size", "keyID", k.KeyID, "expectedBits", rsaKeyBits, "actualBits", bits)
+			key, ok := parsed.(*mldsa.PublicKey)
+			if !ok || key.Parameters() != mldsa.MLDSA44() {
+				logger.ErrorContext(ctx, "Expected an ML-DSA-44 public key", "keyID", k.KeyID)
 				return nil, errInvalidActivationKey
 			}
 			keys = append(keys, &ActivationKey{

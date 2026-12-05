@@ -2,6 +2,10 @@
 
 Pack the issuer's `public.keys` file into a fresh output directory. The Docker workflow expects gzip-compressed, base64-encoded parts. `-max-bytes` limits the final size of each part after both transformations.
 
+- For ML-DSA-44, set `KeyType` to `mldsa44` and `KeyData` to standard base64 of the PKIX DER public key (the DER inside a `PUBLIC KEY` PEM block). For v2 activations, sign the raw binary license message with pure ML-DSA-44 and an empty context, then base64-encode the signature in the existing JSON `signature` field.
+- Legacy Ed25519 records use base64 of the raw 32-byte public key, with `KeyType` omitted or set to `ed25519`.
+- RSA records are no longer supported. If any release secrets were prepared using the unreleased RSA format, repack them with ML-DSA-44 and any legacy Ed25519 keys before release.
+
 ```bash
 parts=$(mktemp -d)
 go run ./cmd/keyspack -mode write -compress -base64 -file /path/to/public.keys -max-bytes 48000 -out-dir "$parts"
