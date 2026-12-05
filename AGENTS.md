@@ -12,6 +12,7 @@
 - Add comments only when necessary (keep them concise and to the point). Prefer logging over explanatory comments where appropriate. Comments can wrap at 120 chars.
 - Fix failures before continuing. Do not ignore or skip errors.
 - In Go initialize structs one field per line
+- Prefer using pre-allocated package-level errors over `errors.New` or `fmt.Errorf` inside functions
 
 ### Database
 
