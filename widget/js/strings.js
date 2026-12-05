@@ -139,5 +139,15 @@ export const STRINGS = {
         [ERROR]: 'viga',
         [TESTING]: 'test',
         [NOTICE]: 'teade',
+    },
+    'hu': {
+        [CLICK_TO_VERIFY]: 'Kattintson az ellenőrzéshez',
+        [VERIFYING]: 'Ellenőrzés folyamatban',
+        [SUCCESS]: 'Ellenőrizve',
+        [UNAVAILABLE]: 'Nem érhető el',
+        [INCOMPLETE]: 'hiányos',
+        [ERROR]: 'hiba',
+        [TESTING]: 'tesztelés',
+        [NOTICE]: 'értesítés',
     }
 };
