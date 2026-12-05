@@ -14,6 +14,10 @@
 - In Go initialize structs one field per line
 - Prefer using pre-allocated package-level errors over `errors.New` or `fmt.Errorf` inside functions
 
+### Docs
+
+- Do not word-wrap text in `docs/` directory
+
 ### Database
 
 - Database migrations use `golang-migrate` library and are run by the application.
