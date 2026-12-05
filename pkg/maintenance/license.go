@@ -107,6 +107,7 @@ func doFetchActivation(ctx context.Context, licenseURL, licenseKey, hwid, versio
 	rid := xid.New().String()
 	req.Header.Set(common.HeaderContentType, common.ContentTypeURLEncoded)
 	req.Header.Set(common.HeaderTraceID, rid)
+	req.Header.Set(common.HeaderLicenseVersion, "2")
 
 	rlog := slog.With("requestID", rid)
 	rlog.DebugContext(ctx, "Sending license request", "URL", licenseURL)

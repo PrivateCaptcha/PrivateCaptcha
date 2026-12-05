@@ -3,6 +3,10 @@ package license
 import (
 	"crypto/ed25519"
 	"encoding/base64"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -14,9 +18,38 @@ func TestActivationKeys(t *testing.T) {
 		t.Fatalf("Failed to get activation keys: %v", err)
 	}
 
-	// We should have at least 0 or more keys (empty.keys file may be there)
-	// The function should not error even if no keys are present
-	_ = keys
+	// The release workflow compares the compiled keys against the restored files.
+	dir := os.Getenv("ACTIVATION_KEYS_SOURCE_DIR")
+	if dir == "" {
+		return
+	}
+	files, err := filepath.Glob(filepath.Join(dir, "*.keys"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wantIDs []int
+	for _, path := range files {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var records []struct{ KeyID int }
+		if err := json.Unmarshal(data, &records); err != nil {
+			t.Fatal(err)
+		}
+		for _, record := range records {
+			wantIDs = append(wantIDs, record.KeyID)
+		}
+	}
+	var gotIDs []int
+	for _, key := range keys {
+		gotIDs = append(gotIDs, key.ID)
+	}
+	slices.Sort(wantIDs)
+	slices.Sort(gotIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Errorf("embedded activation key IDs = %v, want %v", gotIDs, wantIDs)
+	}
 }
 
 func TestActivationKeysFromHardcoded(t *testing.T) {
@@ -102,7 +135,7 @@ func TestActivationKeyStructure(t *testing.T) {
 		t.Errorf("Expected ID 42, got %d", key.ID)
 	}
 
-	if len(key.Data) != ed25519.PublicKeySize {
-		t.Errorf("Expected key data length %d, got %d", ed25519.PublicKeySize, len(key.Data))
+	if !pubKey.Equal(key.Data) {
+		t.Error("Expected activation key data to retain the Ed25519 public key")
 	}
 }
