@@ -3,7 +3,10 @@ package license
 import (
 	"bytes"
 	"context"
+	"crypto"
 	"crypto/ed25519"
+	"crypto/rsa"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -29,7 +32,19 @@ var (
 
 type ActivationKey struct {
 	ID   int
-	Data ed25519.PublicKey
+	Data crypto.PublicKey // ed25519.PublicKey or *rsa.PublicKey
+}
+
+func (k *ActivationKey) verify(message, signature []byte) bool {
+	switch key := k.Data.(type) {
+	case ed25519.PublicKey:
+		return len(key) == ed25519.PublicKeySize && ed25519.Verify(key, message, signature)
+	case *rsa.PublicKey:
+		digest := sha256.Sum256(message)
+		return rsa.VerifyPSS(key, crypto.SHA256, digest[:], signature, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil
+	default:
+		return false
+	}
 }
 
 type LicenseMessage struct {
@@ -210,7 +225,7 @@ func VerifyActivation(ctx context.Context, data []byte, keys []*ActivationKey, t
 		return nil, err
 	}
 
-	if !ed25519.Verify(key.Data, messageBytes, signatureBytes) {
+	if !key.verify(messageBytes, signatureBytes) {
 		return nil, errActivationSignature
 	}
 

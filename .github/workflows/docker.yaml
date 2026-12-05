@@ -32,12 +32,13 @@ jobs:
           cache: false
 
       - name: Retrieve the activation keys
-        working-directory: ./cmd/keyspack
         env:
           ACTIVATION_KEYS_BASE64: ${{ secrets.ACTIVATION_KEYS_BASE64 }}
-        run: |
-          echo "$ACTIVATION_KEYS_BASE64" | go run main.go -base64 -mode read > ../../pkg/license/public.keys
-          sha256sum ../../pkg/license/public.keys
+          ACTIVATION_KEYS_BASE64_2: ${{ secrets.ACTIVATION_KEYS_BASE64_2 }}
+          ACTIVATION_KEYS_BASE64_3: ${{ secrets.ACTIVATION_KEYS_BASE64_3 }}
+          ACTIVATION_KEYS_BASE64_4: ${{ secrets.ACTIVATION_KEYS_BASE64_4 }}
+          ACTIVATION_KEYS_BASE64_5: ${{ secrets.ACTIVATION_KEYS_BASE64_5 }}
+        run: bash scripts/restore-activation-keys.sh
 
       - name: Convert repository name to lowercase
         run: |
@@ -98,12 +99,13 @@ jobs:
           cache: false
 
       - name: Retrieve the activation keys
-        working-directory: ./cmd/keyspack
         env:
           ACTIVATION_KEYS_BASE64: ${{ secrets.ACTIVATION_KEYS_BASE64 }}
-        run: |
-          echo "$ACTIVATION_KEYS_BASE64" | go run main.go -base64 -mode read > ../../pkg/license/public.keys
-          sha256sum ../../pkg/license/public.keys
+          ACTIVATION_KEYS_BASE64_2: ${{ secrets.ACTIVATION_KEYS_BASE64_2 }}
+          ACTIVATION_KEYS_BASE64_3: ${{ secrets.ACTIVATION_KEYS_BASE64_3 }}
+          ACTIVATION_KEYS_BASE64_4: ${{ secrets.ACTIVATION_KEYS_BASE64_4 }}
+          ACTIVATION_KEYS_BASE64_5: ${{ secrets.ACTIVATION_KEYS_BASE64_5 }}
+        run: bash scripts/restore-activation-keys.sh
 
       - name: Convert repository name to lowercase
         run: |

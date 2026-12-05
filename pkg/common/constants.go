@@ -92,6 +92,7 @@ var (
 	HeaderAuthorization         = http.CanonicalHeaderKey("Authorization")
 	HeaderCSRFToken             = http.CanonicalHeaderKey("X-CSRF-Token")
 	HeaderCaptchaVersion        = http.CanonicalHeaderKey("X-PC-Captcha-Version")
+	HeaderLicenseVersion        = http.CanonicalHeaderKey("X-PC-License-Version")
 	HeaderPuzzleVersion         = http.CanonicalHeaderKey("X-PC-Puzzle-Version")
 	HeaderClientHints           = http.CanonicalHeaderKey("X-PC-Client-Hints")
 	HeaderCaptchaCompat         = http.CanonicalHeaderKey("X-Captcha-Compat-Version")
