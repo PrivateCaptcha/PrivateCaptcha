@@ -49,8 +49,8 @@ func init() {
 	}
 }
 
-func NewCheckLicenseJob(store db.Implementor, config common.ConfigStore, version string, quitFunc func(ctx context.Context, immediately bool)) (*CheckLicenseJob, error) {
-	keys, err := license.ActivationKeys()
+func NewCheckLicenseJob(ctx context.Context, store db.Implementor, config common.ConfigStore, version string, quitFunc func(ctx context.Context, immediately bool)) (*CheckLicenseJob, error) {
+	keys, err := license.ActivationKeys(ctx)
 	if err != nil {
 		if requireActivationKeys() {
 			return nil, err

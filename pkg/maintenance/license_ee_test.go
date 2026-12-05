@@ -585,7 +585,7 @@ func TestNewCheckLicenseJobEmptyURL(t *testing.T) {
 
 	quitFunc := func(ctx context.Context, immediately bool) {}
 
-	_, err := NewCheckLicenseJob(nil, nil, "test-version", quitFunc)
+	_, err := NewCheckLicenseJob(t.Context(), nil, nil, "test-version", quitFunc)
 	// We expect an error since activation keys are not available in test environment
 	// or because LicenseURL is empty
 	if err == nil {

@@ -3,17 +3,18 @@ package license
 import (
 	"crypto/ed25519"
 	"encoding/base64"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
+	"reflect"
 	"testing"
+	"testing/fstest"
 )
 
 func TestActivationKeys(t *testing.T) {
 	t.Parallel()
 
-	keys, err := ActivationKeys()
+	keys, err := ActivationKeys(t.Context())
 	if err != nil {
 		t.Fatalf("Failed to get activation keys: %v", err)
 	}
@@ -23,32 +24,80 @@ func TestActivationKeys(t *testing.T) {
 	if dir == "" {
 		return
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "*.keys"))
+	restored, err := loadActivationKeys(t.Context(), os.DirFS(dir))
+	if err != nil {
+		t.Fatalf("Failed to load restored activation keys: %v", err)
+	}
+	if len(restored) == 0 {
+		t.Fatal("No activation keys restored for release")
+	}
+	if len(keys) != len(restored) {
+		t.Fatalf("Embedded %d activation keys, restored %d", len(keys), len(restored))
+	}
+	for i, key := range keys {
+		if !reflect.DeepEqual(key, restored[i]) {
+			t.Fatalf("Embedded activation key %d differs from restored activation key %d at position %d", key.ID, restored[i].ID, i+1)
+		}
+	}
+}
+
+func TestLoadActivationKeysRejectsInvalidSets(t *testing.T) {
+	t.Parallel()
+
+	pubKey, _, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var wantIDs []int
-	for _, path := range files {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var records []struct{ KeyID int }
-		if err := json.Unmarshal(data, &records); err != nil {
-			t.Fatal(err)
-		}
-		for _, record := range records {
-			wantIDs = append(wantIDs, record.KeyID)
-		}
-	}
-	var gotIDs []int
-	for _, key := range keys {
-		gotIDs = append(gotIDs, key.ID)
-	}
-	slices.Sort(wantIDs)
-	slices.Sort(gotIDs)
-	if !slices.Equal(gotIDs, wantIDs) {
-		t.Errorf("embedded activation key IDs = %v, want %v", gotIDs, wantIDs)
+	key := fmt.Sprintf(`{"KeyID":42,"KeyData":%q}`, base64.StdEncoding.EncodeToString(pubKey))
+
+	for _, tc := range []struct {
+		name    string
+		files   fstest.MapFS
+		wantErr error
+	}{
+		{
+			name: "duplicate ID in one file",
+			files: fstest.MapFS{
+				"public.keys": {Data: []byte("[" + key + "," + key + "]")},
+			},
+			wantErr: errDuplicateActivationKeyID,
+		},
+		{
+			name: "duplicate ID across parts",
+			files: fstest.MapFS{
+				"public.keys":   {Data: []byte("[" + key + "]")},
+				"public-2.keys": {Data: []byte("[" + key + "]")},
+			},
+			wantErr: errDuplicateActivationKeyID,
+		},
+		{
+			name: "wrong Ed25519 size alongside a valid key",
+			files: fstest.MapFS{
+				"public.keys": {Data: []byte(`[` + key + `,{"KeyID":43,"KeyData":"AQ=="}]`)},
+			},
+			wantErr: errInvalidActivationKey,
+		},
+		{
+			name: "invalid RSA public key",
+			files: fstest.MapFS{
+				"public.keys": {Data: []byte(`[{"KeyID":43,"KeyType":"rsa","KeyData":"AQ=="}]`)},
+			},
+			wantErr: errInvalidActivationKey,
+		},
+		{
+			name: "null key record",
+			files: fstest.MapFS{
+				"public.keys": {Data: []byte(`[null]`)},
+			},
+			wantErr: errInvalidActivationKey,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := loadActivationKeys(t.Context(), tc.files)
+			if !errors.Is(err, tc.wantErr) {
+				t.Errorf("loadActivationKeys error = %v, want %v", err, tc.wantErr)
+			}
+		})
 	}
 }
 
@@ -71,7 +120,7 @@ func TestActivationKeysFromHardcoded(t *testing.T) {
 		},
 	}
 
-	keys, err := activationKeys(hardcodedKeys)
+	keys, err := activationKeys(t.Context(), "public.keys", hardcodedKeys)
 	if err != nil {
 		t.Fatalf("Failed to convert hardcoded keys: %v", err)
 	}
@@ -99,16 +148,16 @@ func TestActivationKeysFromHardcodedInvalidBase64(t *testing.T) {
 		},
 	}
 
-	_, err := activationKeys(hardcodedKeys)
-	if err == nil {
-		t.Error("Expected error for invalid base64 key data")
+	_, err := activationKeys(t.Context(), "public.keys", hardcodedKeys)
+	if !errors.Is(err, errInvalidActivationKey) {
+		t.Errorf("activationKeys error = %v, want %v", err, errInvalidActivationKey)
 	}
 }
 
 func TestActivationKeysEmptyInput(t *testing.T) {
 	t.Parallel()
 
-	keys, err := activationKeys([]*hardcodedKey{})
+	keys, err := activationKeys(t.Context(), "public.keys", []*hardcodedKey{})
 	if err != nil {
 		t.Errorf("Unexpected error: %v", err)
 	}

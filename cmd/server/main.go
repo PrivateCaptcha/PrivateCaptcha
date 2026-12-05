@@ -253,7 +253,7 @@ func run(ctx context.Context, cfg common.ConfigStore, stderr io.Writer, listener
 			closeQuitOnce.Do(func() { quit <- immediate })
 		}, immediately)
 	}
-	checkLicenseJob, err := maintenance.NewCheckLicenseJob(businessDB, cfg, GitCommit, quitFunc)
+	checkLicenseJob, err := maintenance.NewCheckLicenseJob(ctx, businessDB, cfg, GitCommit, quitFunc)
 	if err != nil {
 		return err
 	}

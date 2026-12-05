@@ -79,7 +79,7 @@ func TestRSAActivation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	keys, err := loadActivationKeys(fstest.MapFS{
+	keys, err := loadActivationKeys(t.Context(), fstest.MapFS{
 		"public.keys":   {Data: fmt.Appendf(nil, `[{"KeyID":41,"KeyData":%q}]`, base64.StdEncoding.EncodeToString(edKey))},
 		"public-2.keys": {Data: fmt.Appendf(nil, `[{"KeyID":%d,"KeyType":"rsa","KeyData":%q}]`, keyID, base64.StdEncoding.EncodeToString(der))},
 	})

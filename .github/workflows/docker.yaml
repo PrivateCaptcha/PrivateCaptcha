@@ -44,7 +44,7 @@ jobs:
           cache: false
 
       - &restore-activation-keys
-        name: Retrieve the activation keys
+        name: Restore and validate activation keys
         env:
           ACTIVATION_KEYS_BASE64: ${{ secrets.ACTIVATION_KEYS_BASE64 }}
           ACTIVATION_KEYS_BASE64_2: ${{ secrets.ACTIVATION_KEYS_BASE64_2 }}
