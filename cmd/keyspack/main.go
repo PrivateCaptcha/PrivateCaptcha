@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -54,13 +56,14 @@ func (k hardcodedKey) pack() ([]byte, error) {
 	return append(record, data...), nil
 }
 
-func packKeys(keys []hardcodedKey, useBase64 bool, limit int) ([][]byte, error) {
-	encodedLen := func(n int) int {
-		if useBase64 {
-			return base64.StdEncoding.EncodedLen(n)
-		}
-		return n
+func encodedLen(n int, useBase64 bool) int {
+	if useBase64 {
+		return base64.StdEncoding.EncodedLen(n)
 	}
+	return n
+}
+
+func packKeys(keys []hardcodedKey, useBase64 bool, limit int) ([][]byte, error) {
 	var parts [][]byte
 	var part []byte
 	for _, key := range keys {
@@ -69,10 +72,10 @@ func packKeys(keys []hardcodedKey, useBase64 bool, limit int) ([][]byte, error) 
 			return nil, err
 		}
 		if limit > 0 {
-			if encodedLen(len(record)) > limit {
+			if encodedLen(len(record), useBase64) > limit {
 				return nil, fmt.Errorf("key %d does not fit in the %d-byte limit", key.KeyID, limit)
 			}
-			if encodedLen(len(part)+len(record)) > limit {
+			if encodedLen(len(part)+len(record), useBase64) > limit {
 				parts = append(parts, part)
 				part = nil
 			}
@@ -86,6 +89,73 @@ func packKeys(keys []hardcodedKey, useBase64 bool, limit int) ([][]byte, error) 
 		}
 	}
 	return parts, nil
+}
+
+func packCompressedKeys(keys []hardcodedKey, useBase64 bool, limit int) ([][]byte, error) {
+	var data []byte
+	offsets := make([]int, len(keys)+1)
+	for i, key := range keys {
+		record, err := key.pack()
+		if err != nil {
+			return nil, err
+		}
+		data = append(data, record...)
+		offsets[i+1] = len(data)
+	}
+
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	compress := func(start, end int) error {
+		buf.Reset()
+		zw.Reset(&buf)
+		if _, err := zw.Write(data[offsets[start]:offsets[end]]); err != nil {
+			return err
+		}
+		return zw.Close()
+	}
+
+	var parts [][]byte
+	for start := 0; ; {
+		end := len(keys)
+		if limit > 0 && start < end {
+			// Grow the part until it exceeds the limit, then narrow the gap at record boundaries.
+			fit, over := start, end+1
+			for probe := start + 1; over-fit > 1; {
+				if err := compress(start, probe); err != nil {
+					return nil, err
+				}
+				if encodedLen(buf.Len(), useBase64) <= limit {
+					fit = probe
+				} else {
+					over = probe
+				}
+				if over > end {
+					probe = fit + min(fit-start, end-fit)
+				} else {
+					probe = fit + (over-fit)/2
+				}
+			}
+			if fit == start {
+				return nil, fmt.Errorf("compressed key %d does not fit in the %d-byte limit", keys[start].KeyID, limit)
+			}
+			end = fit
+		}
+		if err := compress(start, end); err != nil {
+			return nil, err
+		}
+		if limit > 0 && encodedLen(buf.Len(), useBase64) > limit {
+			return nil, fmt.Errorf("empty gzip payload does not fit in the %d-byte limit", limit)
+		}
+		if useBase64 {
+			parts = append(parts, base64.StdEncoding.AppendEncode(nil, buf.Bytes()))
+		} else {
+			parts = append(parts, bytes.Clone(buf.Bytes()))
+		}
+		if end == len(keys) {
+			return parts, nil
+		}
+		start = end
+	}
 }
 
 func unpackKeys(data []byte) ([]hardcodedKey, error) {
@@ -126,7 +196,7 @@ func unpackKeys(data []byte) ([]hardcodedKey, error) {
 	return keys, nil
 }
 
-func handleWrite(filePath, outDir string, useBase64 bool, limit int) error {
+func handleWrite(filePath, outDir string, useBase64, useCompression bool, limit int) error {
 	data, err := os.ReadFile(filePath)
 	if err != nil {
 		return err
@@ -135,7 +205,11 @@ func handleWrite(filePath, outDir string, useBase64 bool, limit int) error {
 	if err := json.Unmarshal(data, &keys); err != nil {
 		return err
 	}
-	parts, err := packKeys(keys, useBase64, limit)
+	pack := packKeys
+	if useCompression {
+		pack = packCompressedKeys
+	}
+	parts, err := pack(keys, useBase64, limit)
 	if err != nil {
 		return err
 	}
@@ -159,12 +233,26 @@ func handleWrite(filePath, outDir string, useBase64 bool, limit int) error {
 	return nil
 }
 
-func handleRead(useBase64 bool) error {
-	var input io.Reader = os.Stdin
+func readPackedData(input io.Reader, useBase64, useCompression bool) ([]byte, error) {
 	if useBase64 {
 		input = base64.NewDecoder(base64.StdEncoding, input)
 	}
-	data, err := io.ReadAll(input)
+	if !useCompression {
+		return io.ReadAll(input)
+	}
+	zr, err := gzip.NewReader(input)
+	if err != nil {
+		return nil, fmt.Errorf("decompress input: %w", err)
+	}
+	data, err := io.ReadAll(zr)
+	if err := errors.Join(err, zr.Close()); err != nil {
+		return nil, fmt.Errorf("decompress input: %w", err)
+	}
+	return data, nil
+}
+
+func handleRead(useBase64, useCompression bool) error {
+	data, err := readPackedData(os.Stdin, useBase64, useCompression)
 	if err != nil {
 		return err
 	}
@@ -181,7 +269,8 @@ func main() {
 	mode := flag.String("mode", "", "Mode of operation: read or write")
 	filePath := flag.String("file", "", "Path to the JSON file (for write mode)")
 	useBase64 := flag.Bool("base64", false, "Use base64 encoding for input/output")
-	limit := flag.Int("max-bytes", 0, "Maximum output bytes per part, including base64 encoding")
+	useCompression := flag.Bool("compress", false, "Use gzip compression for packed input/output")
+	limit := flag.Int("max-bytes", 0, "Maximum output bytes per part after compression and base64 encoding, if enabled")
 	outDir := flag.String("out-dir", "", "Existing empty directory for split output")
 	flag.Parse()
 
@@ -194,12 +283,12 @@ func main() {
 		if *limit < 0 || (*limit > 0) != (*outDir != "") {
 			log.Fatal("split output requires a positive -max-bytes and -out-dir")
 		}
-		err = handleWrite(*filePath, *outDir, *useBase64, *limit)
+		err = handleWrite(*filePath, *outDir, *useBase64, *useCompression, *limit)
 	case "read":
 		if *filePath != "" || *limit != 0 || *outDir != "" {
 			log.Fatal("-file, -max-bytes and -out-dir are only used in write mode")
 		}
-		err = handleRead(*useBase64)
+		err = handleRead(*useBase64, *useCompression)
 	default:
 		log.Fatal("invalid mode: use 'read' or 'write'")
 	}

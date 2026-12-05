@@ -5,13 +5,23 @@ on:
     tags:
       - '*'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Validate activation keys or publish Docker images
+        type: choice
+        required: true
+        default: dry-run
+        options:
+          - dry-run
+          - publish
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: ${{ github.workflow }}${{ inputs.mode == 'dry-run' && '-dry-run' || '' }}
   cancel-in-progress: true
 
 jobs:
   community-build-and-push:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')
     runs-on: ubuntu-latest
     environment: Docker release
 
@@ -20,18 +30,21 @@ jobs:
       packages: write
 
     steps:
-      - name: Checkout repository
+      - &checkout
+        name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
 
-      - name: Set up Go
+      - &setup-go
+        name: Set up Go
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - name: Retrieve the activation keys
+      - &restore-activation-keys
+        name: Retrieve the activation keys
         env:
           ACTIVATION_KEYS_BASE64: ${{ secrets.ACTIVATION_KEYS_BASE64 }}
           ACTIVATION_KEYS_BASE64_2: ${{ secrets.ACTIVATION_KEYS_BASE64_2 }}
@@ -79,6 +92,7 @@ jobs:
             ghcr.io/${{ env.REPO_LOWER }}:${{ env.REPO_TAG }}
 
   enterprise-build-and-push:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')
     runs-on: ubuntu-latest
     environment: Docker release
 
@@ -87,25 +101,9 @@ jobs:
       packages: write
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-          cache: false
-
-      - name: Retrieve the activation keys
-        env:
-          ACTIVATION_KEYS_BASE64: ${{ secrets.ACTIVATION_KEYS_BASE64 }}
-          ACTIVATION_KEYS_BASE64_2: ${{ secrets.ACTIVATION_KEYS_BASE64_2 }}
-          ACTIVATION_KEYS_BASE64_3: ${{ secrets.ACTIVATION_KEYS_BASE64_3 }}
-          ACTIVATION_KEYS_BASE64_4: ${{ secrets.ACTIVATION_KEYS_BASE64_4 }}
-          ACTIVATION_KEYS_BASE64_5: ${{ secrets.ACTIVATION_KEYS_BASE64_5 }}
-        run: bash scripts/restore-activation-keys.sh
+      - *checkout
+      - *setup-go
+      - *restore-activation-keys
 
       - name: Convert repository name to lowercase
         run: |
@@ -146,3 +144,17 @@ jobs:
             ghcr.io/${{ env.REPO_LOWER_EE }}:latest
             ghcr.io/${{ env.REPO_LOWER_EE }}:${{ github.sha }}
             ghcr.io/${{ env.REPO_LOWER_EE }}:${{ env.REPO_TAG }}
+
+  validate-activation-keys:
+    name: Validate activation keys (dry run)
+    if: github.event_name == 'workflow_dispatch' && inputs.mode == 'dry-run'
+    runs-on: ubuntu-latest
+    environment: Docker release
+
+    permissions:
+      contents: read
+
+    steps:
+      - *checkout
+      - *setup-go
+      - *restore-activation-keys
