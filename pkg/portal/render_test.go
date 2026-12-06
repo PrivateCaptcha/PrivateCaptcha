@@ -795,8 +795,8 @@ func TestRenderHTML(t *testing.T) {
 				Org:          stubOrg("123"),
 				IncludeRules: true,
 			},
-			selector:   `#chart[data-stats-url="/org/123/property/1/stats"], #ruleChart[data-stats-url="/org/123/property/1/rulestats"]`,
-			matches:    []string{"", ""},
+			selector:   `#chart[data-stats-url="/org/123/property/1/stats"], #ruleChart[data-stats-url="/org/123/property/1/rulestats"], ul[aria-label="Rule usage legend"]`,
+			matches:    []string{"", "", ""},
 			enterprise: enterpriseOnly,
 		},
 		{
@@ -1432,8 +1432,8 @@ func TestRenderHTML(t *testing.T) {
 				RuleID:     "789",
 				IsEdit:     true,
 			},
-			selector: "",
-			matches:  []string{},
+			selector: "fieldset.pc-rule-condition-panel[disabled] option[selected], select[name=action_property]:not(:disabled) option[selected]",
+			matches:  []string{"User Agent", "Adjust Difficulty Level"},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.RulesEndpoint, "browser-version", common.EditEndpoint},

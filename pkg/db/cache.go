@@ -439,6 +439,7 @@ func init() {
 	gob.Register([]*common.OrgTimeCount{})
 	gob.Register([]*common.TimePeriodStat{})
 	gob.Register(&common.OrgTimePeriodStats{})
+	gob.Register(&cachedPropertyRuleStats{})
 	gob.Register([]*common.FormSubmitStat{})
 	gob.Register([]*dbgen.GetFormAuditLogsRow{})
 }
@@ -555,6 +556,13 @@ func userAccountStatsCacheKey(userID int32, key string) CacheKey {
 func propertyStatsCacheKey(propertyID int32, key string) CacheKey {
 	return CacheKey{Prefix: propertyStatsCacheKeyPrefix, IntValue: propertyID, StrValue: key}
 }
+func propertyRuleStatsCacheKey(propertyID int32, from time.Time) CacheKey {
+	return CacheKey{
+		Prefix:   propertyRuleStatsCacheKeyPrefix,
+		IntValue: propertyID,
+		StrValue: "byRule/" + from.Format(time.DateOnly),
+	}
+}
 func orgStatsCacheKey(orgID int32, key string) CacheKey {
 	return CacheKey{Prefix: orgStatsCacheKeyPrefix, IntValue: orgID, StrValue: key}
 }
@@ -587,9 +595,6 @@ func RawOrgRulesCacheKey(orgID int32) CacheKey {
 }
 func DifficultyRuleCacheKey(ruleID int32) CacheKey {
 	return Int32CacheKey(difficultyRuleCacheKeyPrefix, ruleID)
-}
-func propertyRuleStatsCacheKey(propertyID int32, key string) CacheKey {
-	return CacheKey{Prefix: propertyRuleStatsCacheKeyPrefix, IntValue: propertyID, StrValue: key}
 }
 func UserSettingsCacheKey(userID int32) CacheKey {
 	return Int32CacheKey(userSettingsCacheKeyPrefix, userID)

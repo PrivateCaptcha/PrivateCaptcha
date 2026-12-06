@@ -34,9 +34,9 @@
         </div>
     </div>
 
-    <div class="pc-rule-condition-panel">
+    <fieldset class="pc-rule-condition-panel" {{ if .Params.IsEdit }}disabled{{ end }}>
         <div>
-            <label for="{{ .Const.ConditionProperty }}" class="pc-internal-form-label">Condition</label>
+            <label for="{{ .Const.ConditionProperty }}" class="pc-internal-form-label{{ if .Params.IsEdit }} tooltip{{ end }}"{{ if .Params.IsEdit }} data-tooltip="To change the condition, create or copy a rule."{{ end }}>Condition{{ if .Params.IsEdit }} (read-only){{ end }}</label>
             <div class="mt-2">
                 <select name="{{ .Const.ConditionProperty }}" id="{{ .Const.ConditionProperty }}" x-model="conditionProperty" class="w-full pc-internal-form-select">
                     {{ with .Const.ConditionPropertyUserAgent }}<option value="{{ . }}" {{ if eq $.Params.ConditionProperty . }}selected{{ end }}>User Agent</option>{{ end }}
@@ -170,7 +170,7 @@
             <div class="mt-2">
                 <div class="border border-pc-grey-250 bg-white rounded-pc max-h-48 overflow-y-auto p-2 space-y-1">
                     {{ range .Params.Countries }}
-                    <div class="pc-rule-country-item group"
+                    <button type="button" class="pc-rule-country-item group w-full"
                         :aria-selected="isCountrySelected('{{ .Code }}')"
                         @click="toggleSelectedValue(selectedCountries, '{{ .Code }}')">
                         <div class="flex items-center gap-3">
@@ -183,7 +183,7 @@
                                 {{ .Name }}
                             </span>
                         </div>
-                    </div>
+                    </button>
                     {{ end }}
                 </div>
 
@@ -196,7 +196,7 @@
         <input type="hidden" name="{{ .Const.ConditionOperator }}" value="{{ .Const.OperatorEquals }}" :disabled="conditionProperty !== '{{ .Const.ConditionPropertyAlways }}'" />
 
         {{ block "rule-condition-value-extension" . }}{{ end }}
-    </div>
+    </fieldset>
 
     <div class="pc-rule-action-panel">
         <div>

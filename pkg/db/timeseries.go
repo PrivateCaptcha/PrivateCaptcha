@@ -1425,94 +1425,69 @@ LIMIT {limit_val:UInt32};`, FormSubmitLogTableName1h)
 	return results, nil
 }
 
-func (ts *TimeSeriesDB) RetrievePropertyRuleStatsByPeriod(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]*common.TimeCount, error) {
+// PropertyRuleStatsStart returns the first UTC daily bucket for a rule report.
+func PropertyRuleStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
+	switch period {
+	case common.TimePeriodWeek:
+		return now.UTC().AddDate(0, 0, -7).Truncate(24 * time.Hour), nil
+	case common.TimePeriodMonth:
+		return now.UTC().AddDate(0, -1, 0).Truncate(24 * time.Hour), nil
+	default:
+		return time.Time{}, ErrUnsupportedPeriod
+	}
+}
+
+type cachedPropertyRuleStats struct {
+	UserID int32
+	OrgID  int32
+	Points []common.RuleTimeCount
+}
+
+func (ts *TimeSeriesDB) RetrievePropertyRuleStatsByPeriod(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]common.RuleTimeCount, error) {
 	if !ts.IsAvailable() {
 		return nil, ErrMaintenance
 	}
-
-	// Only support week and month periods for rule stats
-	if period != common.TimePeriodWeek && period != common.TimePeriodMonth {
-		return nil, ErrUnsupportedPeriod
+	from, err := PropertyRuleStatsStart(time.Now(), period)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := propertyRuleStatsCacheKey(propertyID, from)
+	if stats, err := FetchCachedOne[cachedPropertyRuleStats](ctx, ts.Cache, cacheKey); err == nil &&
+		stats.UserID == userID && stats.OrgID == orgID {
+		return stats.Points, nil
 	}
 
-	tnow := time.Now().UTC()
-	var timeFrom time.Time
-	var timeFunction string
-	var interval string
-	var cacheKey *CacheKey
-
-	switch period {
-	case common.TimePeriodWeek:
-		timeFrom = tnow.AddDate(0, 0, -7).Truncate(24 * time.Hour)
-		timeFunction = "toStartOfDay(%s)"
-		interval = "INTERVAL 1 DAY"
-		cacheKey = new(CacheKey)
-		*cacheKey = propertyRuleStatsCacheKey(propertyID, timeFrom.Format(time.DateTime))
-	case common.TimePeriodMonth:
-		timeFrom = tnow.AddDate(0, -1, 0).Truncate(24 * time.Hour)
-		timeFunction = "toStartOfDay(%s)"
-		interval = "INTERVAL 1 DAY"
-		cacheKey = new(CacheKey)
-		*cacheKey = propertyRuleStatsCacheKey(propertyID, timeFrom.Format(time.DateTime))
-	}
-
-	if cacheKey != nil {
-		if stats, err := FetchCachedArray[common.TimeCount](ctx, ts.Cache, *cacheKey); (err == nil) && (len(stats) > 0) {
-			slog.DebugContext(ctx, "Property rule stats were cached", "orgID", orgID, "propertyID", propertyID, "key", *cacheKey, "count", len(stats))
-			return stats, nil
-		}
-	}
-
-	query := fmt.Sprintf(`SELECT
-		toDateTime(%s) AS agg_time,
-		sum(count) AS count
-	FROM %s FINAL
-	WHERE user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32} AND timestamp >= {timestamp:DateTime}
-	GROUP BY agg_time
-	ORDER BY agg_time WITH FILL FROM toDateTime(%s) TO now() STEP %s
-	SETTINGS use_query_cache = true, query_cache_nondeterministic_function_handling = 'save'`,
-		fmt.Sprintf(timeFunction, "timestamp"),
-		RulesLogsTableName1d,
-		fmt.Sprintf(timeFunction, "{timestamp:DateTime}"),
-		interval)
-
+	query := fmt.Sprintf(`SELECT timestamp, rule_id, sum(count) AS count FROM %s
+		WHERE user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32} AND timestamp >= {from:DateTime}
+		GROUP BY timestamp, rule_id`, RulesLogsTableName1d)
 	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("user_id", strconv.Itoa(int(userID))),
 		clickhouse.Named("org_id", strconv.Itoa(int(orgID))),
 		clickhouse.Named("property_id", strconv.Itoa(int(propertyID))),
-		clickhouse.Named("timestamp", timeFrom.Format(time.DateTime)))
+		clickhouse.Named("from", from.Format(time.DateTime)))
 	if err != nil {
-		slog.ErrorContext(ctx, "Failed to query property rule stats", common.ErrAttr(err))
 		return nil, err
 	}
-
 	defer rows.Close()
 
-	results := make([]*common.TimeCount, 0)
-
+	var points []common.RuleTimeCount
 	for rows.Next() {
-		bc := &common.TimeCount{}
-		if err := rows.Scan(&bc.Timestamp, &bc.Count); err != nil {
-			slog.ErrorContext(ctx, "Failed to read row from property rule stats query", common.ErrAttr(err))
+		var point common.RuleTimeCount
+		if err := rows.Scan(&point.Timestamp, &point.RuleID, &point.Count); err != nil {
 			return nil, err
 		}
-		results = append(results, bc)
+		points = append(points, point)
 	}
-
 	if err := rows.Err(); err != nil {
-		slog.ErrorContext(ctx, "Row iteration error in property rule stats query", common.ErrAttr(err))
 		return nil, err
 	}
-
-	slog.InfoContext(ctx, "Fetched rule stats", "count", len(results), "orgID", orgID, "propID", propertyID,
-		"from", timeFrom, "period", period)
-
-	if cacheKey != nil {
-		const propertyRuleStatsCacheTTL = 5 * time.Minute
-		_ = ts.Cache.SetEx(ctx, *cacheKey, results, propertyRuleStatsCacheTTL, statsRefresh)
-	}
-
-	return results, nil
+	const propertyRuleStatsCacheTTL = 5 * time.Minute
+	_ = ts.Cache.SetEx(ctx, cacheKey, &cachedPropertyRuleStats{
+		UserID: userID,
+		OrgID:  orgID,
+		Points: points,
+	}, propertyRuleStatsCacheTTL, statsRefresh)
+	return points, nil
 }
 
 func (ts *TimeSeriesDB) RetrieveRecentTopProperties(ctx context.Context, limit int) (map[int32]uint, error) {
@@ -1614,13 +1589,13 @@ func (ts *TimeSeriesDB) DeletePropertiesData(ctx context.Context, propertyIDs []
 	tnow := time.Now().UTC()
 	timeFrom := tnow.AddDate(0, 0, -1).Truncate(1 * time.Hour)
 	strCacheKey := timeFrom.Format(time.DateTime)
-	weekCacheKey := tnow.AddDate(0, 0, -7).Truncate(24 * time.Hour).Format(time.DateTime)
-	monthCacheKey := tnow.AddDate(0, -1, 0).Truncate(24 * time.Hour).Format(time.DateTime)
+	weekStart, _ := PropertyRuleStatsStart(tnow, common.TimePeriodWeek)
+	monthStart, _ := PropertyRuleStatsStart(tnow, common.TimePeriodMonth)
 	for _, propertyID := range propertyIDs {
 		cacheKey := propertyStatsCacheKey(propertyID, strCacheKey)
 		_ = ts.Cache.Delete(ctx, cacheKey)
-		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, weekCacheKey))
-		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, monthCacheKey))
+		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, weekStart))
+		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, monthStart))
 	}
 
 	return ts.lightDelete(ctx, tables, "property_id", ids)
@@ -2378,40 +2353,33 @@ func (m *MemoryTimeSeries) RetrieveFailingForms(ctx context.Context, threshold, 
 	return results, nil
 }
 
-func (m *MemoryTimeSeries) RetrievePropertyRuleStatsByPeriod(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]*common.TimeCount, error) {
+func (m *MemoryTimeSeries) RetrievePropertyRuleStatsByPeriod(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]common.RuleTimeCount, error) {
+	from, err := PropertyRuleStatsStart(time.Now(), period)
+	if err != nil {
+		return nil, err
+	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	// Only support week and month periods for rule stats
-	if period != common.TimePeriodWeek && period != common.TimePeriodMonth {
-		return nil, ErrUnsupportedPeriod
+	type bucket struct {
+		day    time.Time
+		ruleID int32
 	}
-
-	from := getStartTime(period).UTC()
-	statsMap := make(map[time.Time]uint32)
-
-	// For rule stats, always use daily resolution
-	truncate := func(t time.Time) time.Time {
-		y, m, d := t.UTC().Date()
-		return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
-	}
-
-	// Count only logs with rule_id > 0
+	counts := make(map[bucket]uint64)
 	for _, log := range m.accessLogs {
-		if log.UserID == userID && log.OrgID == orgID && log.PropertyID == propertyID && log.RuleID > 0 && !log.Timestamp.UTC().Before(from) {
-			ts := truncate(log.Timestamp)
-			statsMap[ts]++
+		if log.RuleID > 0 && log.UserID == userID && log.OrgID == orgID && log.PropertyID == propertyID && !log.Timestamp.Before(from) {
+			counts[bucket{day: log.Timestamp.UTC().Truncate(24 * time.Hour), ruleID: log.RuleID}]++
 		}
 	}
-
-	// Convert map to sorted slice
-	result := make([]*common.TimeCount, 0, len(statsMap))
-	for ts, count := range statsMap {
-		result = append(result, &common.TimeCount{Timestamp: ts, Count: count})
+	points := make([]common.RuleTimeCount, 0, len(counts))
+	for key, count := range counts {
+		points = append(points, common.RuleTimeCount{
+			Timestamp: key.day,
+			RuleID:    key.ruleID,
+			Count:     count,
+		})
 	}
-	sort.Slice(result, func(i, j int) bool { return result[i].Timestamp.Before(result[j].Timestamp) })
-
-	return result, nil
+	return points, nil
 }
 
 func (m *MemoryTimeSeries) RetrieveRecentTopProperties(ctx context.Context, limit int) (map[int32]uint, error) {

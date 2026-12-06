@@ -301,8 +301,8 @@ func TestPuzzleHandlerDefaultRules(t *testing.T) {
 				if tc.wantRuleID == 0 && len(stats) != 0 {
 					t.Fatalf("fallback counted in rule statistics: %+v", stats)
 				}
-				if tc.wantRuleID > 0 && len(stats) == 0 {
-					t.Fatal("custom rule missing from statistics")
+				if tc.wantRuleID > 0 && (len(stats) != 1 || stats[0].RuleID != tc.wantRuleID || stats[0].Count != 1) {
+					t.Fatalf("custom rule %d missing from statistics: %+v", tc.wantRuleID, stats)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("timed out waiting for access record")

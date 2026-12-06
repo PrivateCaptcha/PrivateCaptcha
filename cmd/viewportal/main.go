@@ -242,18 +242,29 @@ func stubFormStatsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func stubRuleStatsHandler(w http.ResponseWriter, r *http.Request) {
-	now := time.Now().UTC()
-	usage := make([]*portal.PropertyRuleStatsPoint, 0, 7)
-	for i := 6; i >= 0; i-- {
-		t := now.AddDate(0, 0, -i)
-		usage = append(usage, &portal.PropertyRuleStatsPoint{
-			Date:  t.Unix(),
-			Value: (7 - i) * 3,
-		})
+	now := time.Now().UTC().Truncate(24 * time.Hour)
+	names := []string{"Outdated browsers", "Known bots", "Country filter", "Custom header", "Missing user agent", "Other"}
+	series := make([]*portal.AccountStatsSeries, 0, len(names))
+	for index, name := range names {
+		series = append(series, &portal.AccountStatsSeries{Name: name, Index: index})
 	}
-
+	days := 7
+	if r.PathValue(common.ParamPeriod) == portal.PeriodEndpointMonth {
+		days = 30
+	}
+	data := make([]*portal.AccountStatsPoint, 0, days*len(series))
+	for i := days - 1; i >= 0; i-- {
+		for index := range series {
+			data = append(data, &portal.AccountStatsPoint{
+				Date:   now.AddDate(0, 0, -i).Unix(),
+				Value:  (days - i) * (len(series) - index),
+				Series: index,
+			})
+		}
+	}
 	common.SendJSONResponse(r.Context(), w, &portal.PropertyRuleStatsResponse{
-		Usage: usage,
+		Series: series,
+		Data:   data,
 	})
 }
 
