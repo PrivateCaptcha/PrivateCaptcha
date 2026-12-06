@@ -379,6 +379,40 @@ func TestUserAgentBotNegatedMatch(t *testing.T) {
 	}
 }
 
+func TestUserAgentBotMatchesHeadlessClientHint(t *testing.T) {
+	const ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/132.0.0.0 Safari/537.36"
+	const chromium = `"Not A(Brand";v="99", "Chromium";v="132"`
+	for _, tc := range []struct {
+		name   string
+		brands []string
+		want   bool
+	}{
+		{name: "Absent"},
+		{name: "OrdinaryBrands", brands: []string{chromium + `, "Google Chrome";v="132"`}},
+		{name: "HeadlessBrand", brands: []string{chromium + `, "HeadlessChrome";v="132"`}, want: true},
+		{name: "MixedCaseOnAnotherLine", brands: []string{chromium, `"HeAdLeSsChrome";v="132"`}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", "/", nil)
+			req.Header.Set("User-Agent", ua)
+			for _, brand := range tc.brands {
+				req.Header.Add("Sec-CH-UA", brand)
+			}
+			ri := NewRequestInfo(req, "")
+			matcher := BotMatcher{
+				UAParser: testCompiler.uaParser,
+			}
+			if got := matcher.Matches(ri); got != tc.want {
+				t.Errorf("bot match = %v, want %v", got, tc.want)
+			}
+			matcher.ConditionOperatorNegated = true
+			if got := matcher.Matches(ri); got != !tc.want {
+				t.Errorf("negated bot match = %v, want %v", got, !tc.want)
+			}
+		})
+	}
+}
+
 func TestIPAddressMatchesPrefix(t *testing.T) {
 	rule := &dbgen.DifficultyRule{
 		ConditionProperty: dbgen.RuleConditionPropertyIPAddress,

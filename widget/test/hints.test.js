@@ -74,6 +74,29 @@ test('client hints detect headless user agents case insensitively', () => {
     }
 });
 
+test('client hints detect an explicit HeadlessChrome brand despite an ordinary user agent', () => {
+    assert.deepStrictEqual(getClientHints({
+        navigator: {
+            userAgent: 'Chrome/132.0.0.0',
+            webdriver: false,
+            userAgentData: { brands: [{ brand: 'Chromium' }, { brand: 'HeadlessChrome', version: '132' }] },
+        },
+    }), ['automation']);
+});
+
+test('client hints ignore empty, malformed and non-headless brand lists', () => {
+    for (const brands of [undefined, [], { brand: 'HeadlessChrome' }, [null, 'HeadlessChrome',
+        { brand: 'Not A(Brand' }, { brand: 'Google Chrome' }, { brand: 'Not HeadlessChrome' }]]) {
+        assert.deepStrictEqual(getClientHints({ navigator: { userAgentData: { brands } } }), []);
+    }
+});
+
+test('client hints tolerate a throwing brands getter without losing other checks', () => {
+    const navigator = { userAgentData: { get brands() { throw new Error('brands unavailable'); } } };
+    assert.deepStrictEqual(getClientHints({ navigator }), []);
+    assert.deepStrictEqual(getClientHints({ navigator, domAutomation: true }), ['automation']);
+});
+
 for (const marker of ['__puppeteer_evaluation_script__', '__playwright_evaluation_script__']) {
     test(`client hints detect the ${marker} function wrapper`, () => {
         const browser = {

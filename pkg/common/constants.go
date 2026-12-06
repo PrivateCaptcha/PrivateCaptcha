@@ -115,4 +115,5 @@ var (
 	HeaderOrigin                = http.CanonicalHeaderKey("Origin")
 	HeaderUserAgent             = http.CanonicalHeaderKey("User-Agent")
 	HeaderCaptchaPushURL        = http.CanonicalHeaderKey("X-PC-Push-Url")
+	HeaderClientHintsUserAgent  = http.CanonicalHeaderKey("Sec-CH-UA")
 )

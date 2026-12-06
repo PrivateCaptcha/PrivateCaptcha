@@ -31,5 +31,16 @@ export function getClientHints(browser = globalThis, activationAutomation = fals
         // Best-effort detection must not prevent loading a puzzle.
     }
 
+    try {
+        const navigator = browser.navigator;
+        const userAgentData = navigator && navigator.userAgentData;
+        const brands = userAgentData && userAgentData.brands;
+        if (Array.isArray(brands) && brands.some((entry) => entry && entry.brand === 'HeadlessChrome')) {
+            return ['automation'];
+        }
+    } catch {
+        // Client hints are optional.
+    }
+
     return [];
 }

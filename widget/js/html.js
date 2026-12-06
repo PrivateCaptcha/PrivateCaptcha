@@ -58,11 +58,25 @@ function onCheckboxClicked(event) {
     }
 }
 
+function logMousePressure(event) {
+    if (event.isTrusted && event.pointerType === 'mouse' && event.button === 0) {
+        console.debug(`[privatecaptcha][progress] checkbox mouse pointerdown pressure=${event.pressure}`);
+    }
+}
+
 function bindCheckboxEvents(element) {
     const checkboxEl = element._root.getElementById(CHECKBOX_ID);
     if (!checkboxEl) {
         console.warn('[privatecaptcha][progress] checkbox not found in the Shadow DOM');
         return;
+    }
+
+    if (element._debug) {
+        checkboxEl.addEventListener('pointerdown', logMousePressure, { passive: true });
+        const labels = checkboxEl.labels || [];
+        for (let i = 0; i < labels.length; i++) {
+            labels[i].addEventListener('pointerdown', logMousePressure, { passive: true });
+        }
     }
 
     let clickEvent;

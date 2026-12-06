@@ -223,6 +223,12 @@ func (bm *BotMatcher) looksLikeBot(ri *RequestInfo) bool {
 		return true
 	}
 
+	for _, value := range ri.userAgentClientHints() {
+		if strings.Contains(strings.ToLower(value), "headless") {
+			return true
+		}
+	}
+
 	if bm.UAParser == nil {
 		return false
 	}

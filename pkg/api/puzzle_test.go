@@ -1439,18 +1439,46 @@ func TestInitSystemRulesAutomationDetection(t *testing.T) {
 	srv := newSystemRulesServer(t)
 
 	property := difficulty.NewStubProperty(1, true, 1, 1, int16(common.DifficultyLevelMedium), dbgen.DifficultyGrowthMedium)
-	req := httptest.NewRequest(http.MethodGet, "/puzzle", nil)
-	req.Header.Set("User-Agent", normalUserAgent)
-	req.Header.Set(common.HeaderClientHints, "automation")
-	ri := rules.NewRequestInfo(req, "")
-
-	applied, _ := srv.SystemRules.Apply(ri, property)
-	expectedLevel := int16(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2)
-	if applied.Level() != expectedLevel {
-		t.Fatalf("applied level = %d, want %d", applied.Level(), expectedLevel)
-	}
-	if applied.RuleID() != 0 {
-		t.Fatalf("applied rule ID = %d, want 0 (excluded from statistics)", applied.RuleID())
+	for _, tc := range []struct {
+		name       string
+		clientHint string
+		secCHUA    string
+		wantLevel  int16
+	}{
+		{
+			name:       "WidgetHint",
+			clientHint: "automation",
+			wantLevel:  int16(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
+		},
+		{
+			name:      "HeadlessBrand",
+			secCHUA:   `"Chromium";v="120", "HeadlessChrome";v="120"`,
+			wantLevel: int16(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
+		},
+		{
+			name:       "BothSignals",
+			clientHint: "automation",
+			secCHUA:    `"Chromium";v="120", "HeadlessChrome";v="120"`,
+			wantLevel:  int16(min(common.MaxDifficultyLevel, common.DifficultyLevelMedium+3*common.DifficultyDelta)),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/puzzle", nil)
+			req.Header.Set("User-Agent", normalUserAgent)
+			if tc.clientHint != "" {
+				req.Header.Set(common.HeaderClientHints, tc.clientHint)
+			}
+			if tc.secCHUA != "" {
+				req.Header.Set("Sec-CH-UA", tc.secCHUA)
+			}
+			applied, _ := srv.SystemRules.Apply(rules.NewRequestInfo(req, ""), property)
+			if applied.Level() != tc.wantLevel {
+				t.Fatalf("applied level = %d, want %d", applied.Level(), tc.wantLevel)
+			}
+			if applied.RuleID() != 0 {
+				t.Fatalf("applied rule ID = %d, want 0 (excluded from statistics)", applied.RuleID())
+			}
+		})
 	}
 }
 

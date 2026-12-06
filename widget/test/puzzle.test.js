@@ -2,10 +2,18 @@ import test from 'node:test';
 import assert from 'node:assert';
 import { getPuzzle } from '../js/puzzle.js';
 
-for (const { navigator, expected } of [
+for (const { navigator, customDetection, expected } of [
     { navigator: { userAgent: 'Chrome/132.0.0.0', webdriver: false }, expected: '' },
     { navigator: { userAgent: 'Chrome/132.0.0.0', webdriver: true }, expected: 'automation' },
     { navigator: { userAgent: 'HeadlessChrome/132.0.0.0', webdriver: true }, expected: 'automation' },
+    {
+        navigator: {
+            userAgent: 'Chrome/132.0.0.0', webdriver: false,
+            userAgentData: { brands: [{ brand: 'HeadlessChrome', version: '132' }] },
+        },
+        customDetection: true,
+        expected: 'automation,custom',
+    },
 ]) {
     test(`getPuzzle sends client hints ${JSON.stringify(expected)} for ${JSON.stringify(navigator)}`, async (t) => {
         t.mock.getter(globalThis, 'navigator', () => navigator);
@@ -15,7 +23,7 @@ for (const { navigator, expected } of [
             return { ok: true, text: async () => 'puzzle.signature', headers: new Headers() };
         });
 
-        const result = await getPuzzle('/puzzle', 'sitekey', { attempts: 1 });
+        const result = await getPuzzle('/puzzle', 'sitekey', { attempts: 1, customDetection });
         assert.strictEqual(headers.get('X-PC-Client-Hints'), expected);
         assert.strictEqual(headers.get('X-PC-Captcha-Version'), '1');
         assert.deepStrictEqual(result, { data: 'puzzle.signature', notice: null });

@@ -36,6 +36,10 @@ func (ri *RequestInfo) UserAgent() string {
 	return *ri.userAgent
 }
 
+func (ri *RequestInfo) userAgentClientHints() []string {
+	return ri.r.Header.Values(common.HeaderClientHintsUserAgent)
+}
+
 func (ri *RequestInfo) ParsedUserAgent(parser *useragent.Parser) *useragent.UserAgent {
 	if ri.parsedUA == nil {
 		ua := parser.Parse(ri.UserAgent())
