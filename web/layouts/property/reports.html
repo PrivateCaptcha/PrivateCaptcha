@@ -100,6 +100,15 @@
         <div class="mt-6 min-h-96" id="ruleChart" x-ref="ruleChart"
             data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.RuleStatsEndpoint }}"></div>
 
+        <ul aria-label="Rule usage legend" x-cloak x-show="series.length > 0" class="flex flex-wrap justify-center gap-x-6 gap-y-2 px-4 pb-5 text-sm text-pc-grey-800">
+            <template x-for="item in series" :key="item.index">
+                <li class="flex items-center gap-2 min-w-0 max-w-full" :title="item.name">
+                    <span aria-hidden="true" class="size-3 rounded-full shrink-0" :style="{ backgroundColor: seriesColor(item.index) }"></span>
+                    <span class="truncate" x-text="item.name"></span>
+                </li>
+            </template>
+        </ul>
+
         <div x-cloak x-show="isLoading" class="absolute inset-0 flex justify-center items-center z-10">
             <svg id="rules-spinner" class="animate-spin h-10 w-10 text-pc-grey-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
                 <circle class="opacity-25 " cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>

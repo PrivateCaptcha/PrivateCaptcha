@@ -3,14 +3,16 @@
 package portal
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/db"
@@ -261,40 +263,146 @@ func (s *Server) getPropertyRuleStats(w http.ResponseWriter, r *http.Request) {
 		period = common.TimePeriodWeek
 	}
 
-	etag := common.GenerateETag(strconv.Itoa(int(user.ID)), strconv.Itoa(int(org.ID)), strconv.Itoa(int(property.ID)), "rulestats", period.String())
-	if etagHeader := r.Header.Get(common.HeaderIfNoneMatch); len(etagHeader) > 0 && (etagHeader == etag) {
-		w.WriteHeader(http.StatusNotModified)
+	points, err := s.TimeSeries.RetrievePropertyRuleStatsByPeriod(ctx, property.OrgOwnerID.Int32, org.ID, property.ID, period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve property rule stats", common.ErrAttr(err))
+		status := http.StatusInternalServerError
+		if errors.Is(err, db.ErrMaintenance) {
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, http.StatusText(status), status)
 		return
 	}
+	response := s.buildPropertyRuleStatsResponse(ctx, org, property, period, points)
+	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
+}
 
-	usage := []*PropertyRuleStatsPoint{}
+func (s *Server) buildPropertyRuleStatsResponse(
+	ctx context.Context,
+	org *dbgen.Organization,
+	property *dbgen.Property,
+	period common.TimePeriod,
+	points []common.RuleTimeCount,
+) *PropertyRuleStatsResponse {
+	response := &PropertyRuleStatsResponse{
+		Usage:  []*PropertyRuleStatsPoint{},
+		Series: []*AccountStatsSeries{},
+		Data:   []*AccountStatsPoint{},
+	}
+	if len(points) == 0 {
+		return response
+	}
+	now := time.Now().UTC()
+	from, err := db.PropertyRuleStatsStart(now, period)
+	if err != nil {
+		return response
+	}
+	until := now.Truncate(24*time.Hour).AddDate(0, 0, 1)
+	inWindow := func(day time.Time) bool {
+		return !day.Before(from) && day.Before(until)
+	}
 
-	if stats, err := s.TimeSeries.RetrievePropertyRuleStatsByPeriod(ctx, property.OrgOwnerID.Int32, org.ID, property.ID, period); err == nil {
-		anyNonZero := false
-		for _, st := range stats {
-			if st.Count > 0 {
-				anyNonZero = true
+	const topRulesLimit = 5
+	var hasOther bool
+	totals := make(map[int32]uint64)
+	for _, point := range points {
+		if !inWindow(point.Timestamp) {
+			continue
+		}
+		if point.RuleID == 0 {
+			hasOther = true
+		} else {
+			totals[point.RuleID] += point.Count
+		}
+	}
+	if len(totals) == 0 && !hasOther {
+		return response
+	}
+	ruleIDs := slices.SortedFunc(maps.Keys(totals), func(a, b int32) int {
+		return cmp.Or(cmp.Compare(totals[b], totals[a]), cmp.Compare(a, b))
+	})
+	if len(ruleIDs) > topRulesLimit {
+		ruleIDs = ruleIDs[:topRulesLimit]
+		hasOther = true
+	}
+
+	impl := s.Store.Impl()
+	ruleNames := make(map[int32]string, len(ruleIDs))
+	if rules, err := impl.GetCachedPropertyRules(ctx, property.ID); err == nil {
+		for _, rule := range rules {
+			if rule.PropertyID.Valid && rule.PropertyID.Int32 == property.ID {
+				ruleNames[rule.ID] = rule.Name
 			}
-			usage = append(usage, &PropertyRuleStatsPoint{Date: st.Timestamp.Unix(), Value: int(st.Count)})
 		}
-
-		// we want to show "No data available" on the client
-		if !anyNonZero {
-			slog.DebugContext(ctx, "Property rule stats returned all zero counts", "propID", property.ID, "period", period)
-			usage = []*PropertyRuleStatsPoint{}
+	}
+	if rules, err := impl.GetCachedOrgRules(ctx, org.ID); err == nil {
+		for _, rule := range rules {
+			if rule.OrgID.Valid && rule.OrgID.Int32 == org.ID {
+				ruleNames[rule.ID] = rule.Name
+			}
 		}
-	} else {
-		slog.ErrorContext(ctx, "Failed to retrieve property rule stats", common.ErrAttr(err))
 	}
 
-	response := PropertyRuleStatsResponse{
-		Usage: usage,
+	const unknownRuleNameFormat = "Unknown Rule #%d"
+	unknownCount := 0
+	indexByRule := make(map[int32]int, len(ruleIDs))
+	for index, id := range ruleIDs {
+		name := ruleNames[id]
+		if name == "" {
+			if rule, err := impl.GetCachedDifficultyRule(ctx, id); err == nil &&
+				((rule.PropertyID.Valid && rule.PropertyID.Int32 == property.ID) || (rule.OrgID.Valid && rule.OrgID.Int32 == org.ID)) {
+				name = rule.Name
+			}
+		}
+		if name == "" {
+			unknownCount++
+			name = fmt.Sprintf(unknownRuleNameFormat, unknownCount)
+		}
+		indexByRule[id] = index
+		response.Series = append(response.Series, &AccountStatsSeries{
+			Name:  name,
+			Index: index,
+		})
+	}
+	if hasOther {
+		response.Series = append(response.Series, &AccountStatsSeries{
+			Name:  "Other",
+			Index: len(ruleIDs),
+		})
 	}
 
-	cacheHeaders := map[string][]string{
-		common.HeaderETag:         []string{etag},
-		common.HeaderCacheControl: common.PrivateCacheControl1m,
+	type bucket struct {
+		date  int64
+		index int
+	}
+	counts := make(map[bucket]uint64)
+	for _, point := range points {
+		if !inWindow(point.Timestamp) {
+			continue
+		}
+		index, ok := indexByRule[point.RuleID]
+		if !ok {
+			index = len(ruleIDs) // Other
+		}
+		counts[bucket{date: point.Timestamp.Unix(), index: index}] += point.Count
 	}
 
-	common.SendJSONResponse(ctx, w, response, cacheHeaders)
+	for day := from; day.Before(until); day = day.AddDate(0, 0, 1) {
+		date := day.Unix()
+		var total int
+		for index := range response.Series {
+			count := int(counts[bucket{date: date, index: index}])
+			total += count
+			response.Data = append(response.Data, &AccountStatsPoint{
+				Date:   date,
+				Value:  count,
+				Series: index,
+			})
+		}
+		response.Usage = append(response.Usage, &PropertyRuleStatsPoint{
+			Date:  date,
+			Value: total,
+		})
+	}
+	return response
 }
