@@ -54,7 +54,9 @@ type PropertyRuleStatsPoint struct {
 
 //easyjson:json
 type PropertyRuleStatsResponse struct {
-	Usage []*PropertyRuleStatsPoint `json:"usage"`
+	Usage  []*PropertyRuleStatsPoint `json:"usage"`
+	Series []*AccountStatsSeries     `json:"series"`
+	Data   []*AccountStatsPoint      `json:"data"`
 }
 
 type OrgStatsPoint = AccountStatsPoint

@@ -56,6 +56,12 @@ type FailingFormCandidate struct {
 	FailureCount uint32
 }
 
+type RuleTimeCount struct {
+	Timestamp time.Time
+	RuleID    int32 // Zero denotes historical counts without a rule ID.
+	Count     uint64
+}
+
 type TimeCount struct {
 	Timestamp time.Time
 	Count     uint32
