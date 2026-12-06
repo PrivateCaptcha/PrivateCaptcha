@@ -175,7 +175,7 @@ export class CaptchaElement extends SafeHTMLElement {
         this._internalError = null;
         this._notice = null;
         this._displayMode = DISPLAY_HIDDEN;
-        this._lang = 'en';
+        this._strings = i18n.STRINGS.en;
         this._themeObserver = null;
 
         // Add CSS
@@ -190,11 +190,13 @@ export class CaptchaElement extends SafeHTMLElement {
         this._error = null;
         this._internalError = null;
         this._displayMode = this.getAttribute('display-mode');
-        this._lang = this.getAttribute('lang');
-        if (!(this._lang in i18n.STRINGS)) {
-            console.warn(`[privatecaptcha][progress] Localization not found. lang=${this._lang}`);
-            this._lang = 'en';
+        const lang = this.getAttribute('lang');
+        let locale = (lang || '').split('-')[0].toLowerCase();
+        if (!Object.hasOwn(i18n.STRINGS, locale)) {
+            console.warn(`[privatecaptcha][progress] Localization not found. lang=${lang}`);
+            locale = 'en';
         }
+        this._strings = i18n.getStringSet(locale, this.getAttribute('data-string-set'));
 
         // add CSS overrides
         const extraStyles = this.getAttribute('extra-styles');
@@ -260,7 +262,7 @@ export class CaptchaElement extends SafeHTMLElement {
         activeArea.className = 'pc-interactive-area';
         let bindCheckEvent = false;
         let showPopupIfNeeded = false;
-        const strings = i18n.STRINGS[this._lang];
+        const strings = this._strings;
 
         switch (state) {
             case STATE_EMPTY:
@@ -384,11 +386,9 @@ export class CaptchaElement extends SafeHTMLElement {
         if (debugElement) {
             let debugText = '';
             if (this._error) {
-                const strings = i18n.STRINGS[this._lang];
-                debugText = errorDescription(this._error, strings);
+                debugText = errorDescription(this._error, this._strings);
             } else if (this._notice) {
-                const strings = i18n.STRINGS[this._lang];
-                debugText = strings[i18n.NOTICE];
+                debugText = this._strings[i18n.NOTICE];
             } else {
                 debugText = `[${text}]`;
             }
