@@ -1441,7 +1441,7 @@ body.pc-vertical-stretch {
 
 .pc-rule-country-item {
     @apply cursor-pointer select-none rounded-pc px-3 py-2 text-pc-grey-950 [&:not([hidden])]:block;
-    @apply hover:bg-pc-bg aria-selected:bg-pc-bg;
+    @apply hover:bg-pc-bg aria-selected:bg-pc-bg aria-pressed:bg-pc-bg;
 }
 
 .pc-rule-code-chip {

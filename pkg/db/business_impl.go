@@ -5029,6 +5029,10 @@ func (impl *BusinessStoreImpl) CacheCompiledOrgRules(ctx context.Context, orgID 
 	_ = impl.cache.SetEx(ctx, cacheKey, compiled, propertyTTL, defaultCacheRefresh)
 }
 
+func (impl *BusinessStoreImpl) GetCachedDifficultyRule(ctx context.Context, ruleID int32) (*dbgen.DifficultyRule, error) {
+	return FetchCachedOne[dbgen.DifficultyRule](ctx, impl.cache, DifficultyRuleCacheKey(ruleID))
+}
+
 func (impl *BusinessStoreImpl) RetrieveDifficultyRule(ctx context.Context, ruleID int32) (*dbgen.DifficultyRule, error) {
 	reader := &StoreOneReader[int32, dbgen.DifficultyRule]{
 		CacheKey:    DifficultyRuleCacheKey(ruleID),

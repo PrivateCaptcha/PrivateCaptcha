@@ -34,9 +34,9 @@
         </div>
     </div>
 
-    <div class="pc-rule-condition-panel">
+    <fieldset class="pc-rule-condition-panel" {{ if .Params.IsEdit }}disabled{{ end }}>
         <div>
-            <label for="{{ .Const.ConditionProperty }}" class="pc-internal-form-label">Condition</label>
+            <label for="{{ .Const.ConditionProperty }}" class="pc-internal-form-label{{ if .Params.IsEdit }} tooltip{{ end }}"{{ if .Params.IsEdit }} data-tooltip="To change the condition, create or copy a rule."{{ end }}>Condition{{ if .Params.IsEdit }} (read-only){{ end }}</label>
             <div class="mt-2">
                 <select name="{{ .Const.ConditionProperty }}" id="{{ .Const.ConditionProperty }}" x-model="conditionProperty" class="w-full pc-internal-form-select">
                     {{ with .Const.ConditionPropertyUserAgent }}<option value="{{ . }}" {{ if eq $.Params.ConditionProperty . }}selected{{ end }}>User Agent</option>{{ end }}
@@ -170,20 +170,20 @@
             <div class="mt-2">
                 <div class="border border-pc-grey-250 bg-white rounded-pc max-h-48 overflow-y-auto p-2 space-y-1">
                     {{ range .Params.Countries }}
-                    <div class="pc-rule-country-item group"
-                        :aria-selected="isCountrySelected('{{ .Code }}')"
+                    <button type="button" class="pc-rule-country-item group w-full"
+                        :aria-pressed="isCountrySelected('{{ .Code }}')"
                         @click="toggleSelectedValue(selectedCountries, '{{ .Code }}')">
                         <div class="flex items-center gap-3">
                             <svg class="pointer-events-none size-3.5 self-center justify-self-center group-has-[:disabled]:stroke-pc-grey-950/25"
                                 :class="isCountrySelected('{{ .Code }}') ? 'stroke-pc-grey-800' : 'stroke-pc-grey-250'"
                                 viewBox="0 0 14 14" fill="none">
-                                <path class="opacity-0 group-hover:opacity-100 group-aria-selected:opacity-100" d="M3 8L6 11L11 3.5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                                <path class="opacity-0 group-hover:opacity-100 group-aria-pressed:opacity-100" d="M3 8L6 11L11 3.5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
                             </svg>
                             <span class="truncate text-sm">
                                 {{ .Name }}
                             </span>
                         </div>
-                    </div>
+                    </button>
                     {{ end }}
                 </div>
 
@@ -196,7 +196,7 @@
         <input type="hidden" name="{{ .Const.ConditionOperator }}" value="{{ .Const.OperatorEquals }}" :disabled="conditionProperty !== '{{ .Const.ConditionPropertyAlways }}'" />
 
         {{ block "rule-condition-value-extension" . }}{{ end }}
-    </div>
+    </fieldset>
 
     <div class="pc-rule-action-panel">
         <div>

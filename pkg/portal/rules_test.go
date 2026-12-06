@@ -354,10 +354,10 @@ func TestCreateAndEditClientSideDetectionRule(t *testing.T) {
 				t.Fatalf("saved rule count=%d, want 1", len(stored[id]))
 			}
 			saved = stored[id][0]
-			if saved.ConditionProperty != dbgen.RuleConditionPropertyClientSideDetection || saved.ConditionOperator != dbgen.RuleConditionOperatorIn || saved.ConditionOperatorNegated != edit {
+			if saved.ConditionProperty != dbgen.RuleConditionPropertyClientSideDetection || saved.ConditionOperator != dbgen.RuleConditionOperatorIn || saved.ConditionOperatorNegated {
 				t.Errorf("unexpected saved condition: %+v", saved)
 			}
-			if saved.ConditionValueStr != db.Text(value) || saved.ConditionValueSeparator != db.Text(",") || saved.ConditionValueInt.Valid {
+			if saved.ConditionValueStr != db.Text("custom") || saved.ConditionValueSeparator != db.Text(",") || saved.ConditionValueInt.Valid {
 				t.Errorf("unexpected saved values: %+v", saved)
 			}
 			editRequest := httptest.NewRequest(http.MethodGet, fmt.Sprintf("%s/rules/%s/edit", base, server.IDHasher.Encrypt(int(saved.ID))), nil)
@@ -377,7 +377,7 @@ func TestCreateAndEditClientSideDetectionRule(t *testing.T) {
 			if !ok {
 				t.Fatalf("unexpected edit model: %T", viewModel.Model)
 			}
-			if !form.IsEdit || form.ConditionValue != value || form.ConditionNegated != edit {
+			if !form.IsEdit || form.ConditionValue != "custom" || form.ConditionNegated {
 				t.Errorf("unexpected edit form: %+v", form.RuleFormData)
 			}
 			compiled, err := rules.NewRulesCompiler(useragent.NewParser()).CompileRule(ctx, saved)
@@ -386,7 +386,7 @@ func TestCreateAndEditClientSideDetectionRule(t *testing.T) {
 			}
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req.Header.Set(common.HeaderClientHints, "custom")
-			if got := compiled.Matches(rules.NewRequestInfo(req, "")); got == edit {
+			if got := compiled.Matches(rules.NewRequestInfo(req, "")); !got {
 				t.Errorf("edited=%v: saved rule match=%v", edit, got)
 			}
 		}
@@ -1228,9 +1228,7 @@ func TestCreateBrowserVersionRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if orgRule.ConditionValueInt.Valid || !orgRule.ConditionValueStr.Valid || !orgRule.ConditionValueSeparator.Valid {
-		t.Errorf("string condition values = int:%+v str:%+v separator:%+v", orgRule.ConditionValueInt, orgRule.ConditionValueStr, orgRule.ConditionValueSeparator)
-	}
+	assertBrowserVersionRule(t, orgRule, 4, true)
 
 	resp = postEditOrgRule(srv, cookie, user, org, orgRule, "Outdated org browser",
 		string(dbgen.RuleConditionPropertyBrowserVersion), string(dbgen.RuleConditionOperatorMore)+"_negated", "5",
@@ -1242,9 +1240,18 @@ func TestCreateBrowserVersionRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertBrowserVersionRule(t, orgRule, 5, true)
+	assertBrowserVersionRule(t, orgRule, 4, true)
 	if _, err := rules.NewRulesCompiler(useragent.NewParser()).CompileRule(ctx, orgRule); err != nil {
 		t.Fatalf("compile browser version rule: %v", err)
+	}
+}
+
+func assertRuleConditionUnchanged(t *testing.T, before, after *dbgen.DifficultyRule) {
+	t.Helper()
+	if before.ConditionProperty != after.ConditionProperty || before.ConditionOperator != after.ConditionOperator ||
+		before.ConditionOperatorNegated != after.ConditionOperatorNegated || before.ConditionValueStr != after.ConditionValueStr ||
+		before.ConditionValueInt != after.ConditionValueInt || before.ConditionValueSeparator != after.ConditionValueSeparator {
+		t.Errorf("rule %d condition changed from %+v to %+v", before.ID, ruleToFormData(before), ruleToFormData(after))
 	}
 }
 
@@ -1291,34 +1298,29 @@ func TestEditPropertyRule(t *testing.T) {
 	if updatedRule.Name != "Updated Rule" {
 		t.Errorf("Unexpected rule name: %s", updatedRule.Name)
 	}
-	if updatedRule.ConditionOperator != dbgen.RuleConditionOperatorEquals {
-		t.Errorf("Unexpected operator: %s", updatedRule.ConditionOperator)
-	}
-	if !updatedRule.ConditionOperatorNegated {
-		t.Error("Expected condition to be negated")
-	}
+	assertRuleConditionUnchanged(t, rule, updatedRule)
 	if updatedRule.ActionValue != -30 {
 		t.Errorf("Unexpected action value: %d", updatedRule.ActionValue)
 	}
 
 	endpoint := fmt.Sprintf("/org/%s/property/%s/rules/%s/edit", server.IDHasher.Encrypt(int(org.ID)), server.IDHasher.Encrypt(int(prop.ID)), server.IDHasher.Encrypt(int(rule.ID)))
 	resp = postRuleRequest(srv, cookie, http.MethodPost, endpoint, server.XSRF.Token(strconv.Itoa(int(user.ID))), map[string]string{
-		common.ParamName:              "Outdated browser",
-		common.ParamEnabled:           "on",
-		common.ParamConditionProperty: string(dbgen.RuleConditionPropertyBrowserVersion),
-		common.ParamConditionOperator: string(dbgen.RuleConditionOperatorMore),
-		common.ParamConditionValue:    "4",
-		common.ParamActionProperty:    string(dbgen.RuleActionPropertyDifficultyLevelPercent),
-		common.ParamActionValue:       "50",
+		common.ParamName:           "Updated without condition fields",
+		common.ParamEnabled:        "on",
+		common.ParamActionProperty: string(dbgen.RuleActionPropertyDifficultyLevelPercent),
+		common.ParamActionValue:    "50",
 	})
 	if resp.StatusCode != http.StatusSeeOther {
-		t.Fatalf("browser version edit status = %d, want %d", resp.StatusCode, http.StatusSeeOther)
+		t.Fatalf("edit without condition fields status = %d, want %d", resp.StatusCode, http.StatusSeeOther)
 	}
 	updatedRule, err = store.Impl().RetrieveDifficultyRule(ctx, rule.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	assertBrowserVersionRule(t, updatedRule, 4, false)
+	assertRuleConditionUnchanged(t, rule, updatedRule)
+	if updatedRule.ActionValue != 50 {
+		t.Errorf("unexpected action value: %d", updatedRule.ActionValue)
+	}
 }
 
 func TestEditOrgRule(t *testing.T) {
@@ -1371,11 +1373,9 @@ func TestEditOrgRule(t *testing.T) {
 	if !updatedRule.Enabled {
 		t.Error("Expected rule to be enabled")
 	}
-	if updatedRule.ConditionProperty != dbgen.RuleConditionPropertyCountryCode {
-		t.Errorf("Unexpected condition property: %s", updatedRule.ConditionProperty)
-	}
-	if !updatedRule.ConditionOperatorNegated {
-		t.Error("Expected condition to be negated")
+	assertRuleConditionUnchanged(t, rule, updatedRule)
+	if updatedRule.ActionProperty != dbgen.RuleActionPropertyHTTPRequest || !updatedRule.Terminal {
+		t.Errorf("expected an HTTP block action, got %+v", updatedRule)
 	}
 }
 

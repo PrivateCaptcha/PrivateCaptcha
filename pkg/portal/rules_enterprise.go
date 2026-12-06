@@ -742,35 +742,27 @@ func isRuleNameValid(name string) bool {
 	return true
 }
 
-func (s *Server) parseRuleForm(ctx context.Context, r *http.Request, renderCtx *RuleWizardRenderContext, domain string) (*dbgen.CreateDifficultyRuleParams, common.StatusCode) {
+func parseRuleName(r *http.Request, renderCtx *RuleWizardRenderContext) common.StatusCode {
 	renderCtx.Name = strings.TrimSpace(r.FormValue(common.ParamName))
 	if len(renderCtx.Name) == 0 {
 		renderCtx.NameError = common.StatusRuleNameEmptyError.String()
-		return nil, common.StatusRuleNameEmptyError
+		return common.StatusRuleNameEmptyError
 	}
 
 	if !isRuleNameValid(renderCtx.Name) {
 		renderCtx.NameError = common.StatusRuleNameInvalidCharsError.String()
-		return nil, common.StatusRuleNameInvalidCharsError
+		return common.StatusRuleNameInvalidCharsError
 	}
+	return common.StatusOK
+}
 
+func (s *Server) parseRuleAction(ctx context.Context, r *http.Request, renderCtx *RuleWizardRenderContext) (*dbgen.UpdateDifficultyRuleParams, common.StatusCode) {
 	_, renderCtx.Enabled = r.Form[common.ParamEnabled]
-
-	renderCtx.ConditionProperty = r.FormValue(common.ParamConditionProperty)
-	if len(renderCtx.ConditionProperty) == 0 {
-		return nil, common.StatusRuleConditionPropertyRequired
-	}
 
 	renderCtx.ActionProperty = r.FormValue(common.ParamActionProperty)
 	if len(renderCtx.ActionProperty) == 0 {
 		slog.WarnContext(ctx, "Empty action property")
 		return nil, common.StatusRuleActionPropertyRequired
-	}
-
-	condition, ok := s.Rules.conditionRegistration(renderCtx.ConditionProperty)
-	if !ok {
-		slog.WarnContext(ctx, "Invalid condition property", "condition", renderCtx.ConditionProperty)
-		return nil, common.StatusRuleConditionPropertyInvalid
 	}
 
 	actionParser, ok := s.Rules.ActionParser(renderCtx.ActionProperty)
@@ -779,6 +771,29 @@ func (s *Server) parseRuleForm(ctx context.Context, r *http.Request, renderCtx *
 		return nil, common.StatusRuleActionPropertyInvalid
 	}
 
+	renderCtx.ActionValue = strings.TrimSpace(r.FormValue(common.ParamActionValue))
+	actionValue, actionStatus := actionParser(renderCtx.ActionValue)
+	if !actionStatus.Success() {
+		slog.WarnContext(ctx, "Failed to parse rule action", "action", renderCtx.ActionProperty, "value", renderCtx.ActionValue,
+			"status", actionStatus.String())
+		return nil, actionStatus
+	}
+
+	actionProperty := dbgen.RuleActionProperty(renderCtx.ActionProperty)
+	_, terminal := r.Form[common.ParamTerminal]
+	renderCtx.Terminal = terminal || actionProperty == dbgen.RuleActionPropertyBreak || actionProperty == dbgen.RuleActionPropertyHTTPRequest
+	return &dbgen.UpdateDifficultyRuleParams{
+		Name:           renderCtx.Name,
+		Enabled:        renderCtx.Enabled,
+		ActionProperty: actionProperty,
+		ActionValue:    actionValue,
+		Terminal:       renderCtx.Terminal,
+	}, common.StatusOK
+}
+
+func (s *Server) parseRuleForm(ctx context.Context, r *http.Request, renderCtx *RuleWizardRenderContext, domain string) (*dbgen.CreateDifficultyRuleParams, common.StatusCode) {
+	nameStatus := parseRuleName(r, renderCtx)
+	renderCtx.ConditionProperty = r.FormValue(common.ParamConditionProperty)
 	renderCtx.ConditionOperator = r.FormValue(common.ParamConditionOperator)
 	renderCtx.ConditionValue = strings.TrimSpace(r.FormValue(common.ParamConditionValue))
 
@@ -790,6 +805,21 @@ func (s *Server) parseRuleForm(ctx context.Context, r *http.Request, renderCtx *
 	if strings.HasSuffix(renderCtx.ConditionOperator, "_negated") {
 		renderCtx.ConditionNegated = true
 		renderCtx.ConditionOperator = strings.TrimSuffix(renderCtx.ConditionOperator, "_negated")
+	}
+	if !nameStatus.Success() {
+		return nil, nameStatus
+	}
+	if renderCtx.ConditionProperty == "" {
+		return nil, common.StatusRuleConditionPropertyRequired
+	}
+	condition, ok := s.Rules.conditionRegistration(renderCtx.ConditionProperty)
+	if !ok {
+		slog.WarnContext(ctx, "Invalid condition property", "condition", renderCtx.ConditionProperty)
+		return nil, common.StatusRuleConditionPropertyInvalid
+	}
+	editable, status := s.parseRuleAction(ctx, r, renderCtx)
+	if !status.Success() {
+		return nil, status
 	}
 
 	normalizedValue, separatorStr, parseStatus := condition.Parser(renderCtx.ConditionOperator, renderCtx.ConditionValue, domain)
@@ -819,44 +849,39 @@ func (s *Server) parseRuleForm(ctx context.Context, r *http.Request, renderCtx *
 	slog.DebugContext(ctx, "Parsed rule condition", "condition", renderCtx.ConditionProperty, "operator", renderCtx.ConditionOperator,
 		"value", renderCtx.ConditionValue, "negated", renderCtx.ConditionNegated)
 
-	renderCtx.ActionValue = strings.TrimSpace(r.FormValue(common.ParamActionValue))
-
-	actionValue, actionStatus := actionParser(renderCtx.ActionValue)
-	if !actionStatus.Success() {
-		slog.WarnContext(ctx, "Failed to parse rule action", "action", renderCtx.ActionProperty, "value", renderCtx.ActionValue,
-			"status", actionStatus.String())
-		return nil, actionStatus
-	}
-
-	slog.DebugContext(ctx, "Parsed rule action", "action", renderCtx.ActionProperty, "value", renderCtx.ActionValue)
-
-	// Determine terminal flag based on action type:
-	// break and block request are always terminal
-	// difficulty adjustments can be optionally terminal via checkbox
-	actionPropertyEnum := dbgen.RuleActionProperty(renderCtx.ActionProperty)
-	alwaysTerminal := actionPropertyEnum == dbgen.RuleActionPropertyBreak || actionPropertyEnum == dbgen.RuleActionPropertyHTTPRequest
-	var terminal bool
-	if alwaysTerminal {
-		terminal = true
-	} else {
-		_, terminal = r.Form[common.ParamTerminal]
-	}
-	renderCtx.Terminal = terminal
-
 	params := &dbgen.CreateDifficultyRuleParams{
-		Name:                     renderCtx.Name,
-		Enabled:                  renderCtx.Enabled,
+		Name:                     editable.Name,
+		Enabled:                  editable.Enabled,
 		ConditionProperty:        dbgen.RuleConditionProperty(renderCtx.ConditionProperty),
 		ConditionOperator:        dbgen.RuleConditionOperator(renderCtx.ConditionOperator),
 		ConditionOperatorNegated: renderCtx.ConditionNegated,
 		ConditionValueStr:        conditionValueStr,
 		ConditionValueInt:        conditionValueInt,
 		ConditionValueSeparator:  conditionValueSeparator,
-		ActionProperty:           actionPropertyEnum,
-		ActionValue:              actionValue,
-		Terminal:                 terminal,
+		ActionProperty:           editable.ActionProperty,
+		ActionValue:              editable.ActionValue,
+		Terminal:                 editable.Terminal,
 	}
 
+	return params, common.StatusOK
+}
+
+func (s *Server) parseRuleUpdate(ctx context.Context, r *http.Request, renderCtx *RuleWizardRenderContext, rule *dbgen.DifficultyRule) (*dbgen.UpdateDifficultyRuleParams, common.StatusCode) {
+	renderCtx.RuleFormData = ruleToFormData(rule)
+	if status := parseRuleName(r, renderCtx); !status.Success() {
+		return nil, status
+	}
+	params, status := s.parseRuleAction(ctx, r, renderCtx)
+	if !status.Success() {
+		return nil, status
+	}
+	params.ID = rule.ID
+	params.ConditionProperty = rule.ConditionProperty
+	params.ConditionOperator = rule.ConditionOperator
+	params.ConditionOperatorNegated = rule.ConditionOperatorNegated
+	params.ConditionValueStr = rule.ConditionValueStr
+	params.ConditionValueInt = rule.ConditionValueInt
+	params.ConditionValueSeparator = rule.ConditionValueSeparator
 	return params, common.StatusOK
 }
 
@@ -1062,7 +1087,7 @@ func (s *Server) postPropertyEditRule(w http.ResponseWriter, r *http.Request) {
 	renderCtx.RuleID = s.IDHasher.Encrypt(int(rule.ID))
 	renderCtx.IsEdit = true
 
-	createParams, statusCode := s.parseRuleForm(ctx, r, renderCtx, property.Domain)
+	updateParams, statusCode := s.parseRuleUpdate(ctx, r, renderCtx, rule)
 
 	if !statusCode.Success() {
 		if len(renderCtx.ErrorMessage) == 0 {
@@ -1072,28 +1097,13 @@ func (s *Server) postPropertyEditRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !rule.Enabled && createParams.Enabled {
+	if !rule.Enabled && updateParams.Enabled {
 		if limitStatus := s.validatePropertyRulesLimit(ctx, org, property, user); !limitStatus.Success() {
 			slog.WarnContext(ctx, "Cannot enable property rule due to rules limit", "ruleID", rule.ID, "propertyID", property.ID)
 			renderCtx.ErrorMessage = limitStatus.String()
 			s.render(w, r, ruleFormTemplate, renderCtx, false /*new*/)
 			return
 		}
-	}
-
-	updateParams := &dbgen.UpdateDifficultyRuleParams{
-		ID:                       rule.ID,
-		Name:                     createParams.Name,
-		Enabled:                  createParams.Enabled,
-		ConditionProperty:        createParams.ConditionProperty,
-		ConditionOperator:        createParams.ConditionOperator,
-		ConditionOperatorNegated: createParams.ConditionOperatorNegated,
-		ConditionValueStr:        createParams.ConditionValueStr,
-		ConditionValueInt:        createParams.ConditionValueInt,
-		ConditionValueSeparator:  createParams.ConditionValueSeparator,
-		ActionProperty:           createParams.ActionProperty,
-		ActionValue:              createParams.ActionValue,
-		Terminal:                 createParams.Terminal,
 	}
 
 	_, auditEvent, err := s.Store.Impl().UpdateDifficultyRule(ctx, org, property, user, updateParams)
@@ -1159,7 +1169,7 @@ func (s *Server) postOrgEditRule(w http.ResponseWriter, r *http.Request) {
 	renderCtx.RuleID = s.IDHasher.Encrypt(int(rule.ID))
 	renderCtx.IsEdit = true
 
-	createParams, statusCode := s.parseRuleForm(ctx, r, renderCtx, "" /*domain*/)
+	updateParams, statusCode := s.parseRuleUpdate(ctx, r, renderCtx, rule)
 
 	if !statusCode.Success() {
 		if len(renderCtx.ErrorMessage) == 0 {
@@ -1169,28 +1179,13 @@ func (s *Server) postOrgEditRule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !rule.Enabled && createParams.Enabled {
+	if !rule.Enabled && updateParams.Enabled {
 		if limitStatus := s.validateOrgRulesLimit(ctx, org, user); !limitStatus.Success() {
 			slog.WarnContext(ctx, "Cannot enable org rule due to rules limit", "ruleID", rule.ID, "orgID", org.ID)
 			renderCtx.ErrorMessage = limitStatus.String()
 			s.render(w, r, ruleFormTemplate, renderCtx, false /*new*/)
 			return
 		}
-	}
-
-	updateParams := &dbgen.UpdateDifficultyRuleParams{
-		ID:                       rule.ID,
-		Name:                     createParams.Name,
-		Enabled:                  createParams.Enabled,
-		ConditionProperty:        createParams.ConditionProperty,
-		ConditionOperator:        createParams.ConditionOperator,
-		ConditionOperatorNegated: createParams.ConditionOperatorNegated,
-		ConditionValueStr:        createParams.ConditionValueStr,
-		ConditionValueInt:        createParams.ConditionValueInt,
-		ConditionValueSeparator:  createParams.ConditionValueSeparator,
-		ActionProperty:           createParams.ActionProperty,
-		ActionValue:              createParams.ActionValue,
-		Terminal:                 createParams.Terminal,
 	}
 
 	_, auditEvent, err := s.Store.Impl().UpdateDifficultyRule(ctx, org, nil, user, updateParams)

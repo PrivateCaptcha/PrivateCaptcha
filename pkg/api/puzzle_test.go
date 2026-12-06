@@ -294,15 +294,16 @@ func TestPuzzleHandlerDefaultRules(t *testing.T) {
 				if err := memory.WriteAccessLogBatch(ctx, []*common.AccessRecord{record}); err != nil {
 					t.Fatal(err)
 				}
-				stats, err := memory.RetrievePropertyRuleStatsByPeriod(ctx, 3, 2, 1, common.TimePeriodWeek)
+				day := record.Timestamp.UTC().Truncate(24 * time.Hour)
+				stats, err := memory.RetrievePropertyRuleStatsByPeriod(ctx, 3, 2, 1, day)
 				if err != nil {
 					t.Fatal(err)
 				}
 				if tc.wantRuleID == 0 && len(stats) != 0 {
 					t.Fatalf("fallback counted in rule statistics: %+v", stats)
 				}
-				if tc.wantRuleID > 0 && len(stats) == 0 {
-					t.Fatal("custom rule missing from statistics")
+				if tc.wantRuleID > 0 && (len(stats) != 1 || stats[0].RuleID != tc.wantRuleID || stats[0].Count != 1) {
+					t.Fatalf("custom rule %d missing from statistics: %+v", tc.wantRuleID, stats)
 				}
 			case <-time.After(time.Second):
 				t.Fatal("timed out waiting for access record")

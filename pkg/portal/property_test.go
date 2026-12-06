@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/api"
@@ -25,6 +26,7 @@ import (
 	db_tests "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/tests"
 	portal_tests "github.com/PrivateCaptcha/PrivateCaptcha/pkg/portal/tests"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/puzzle"
+	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/session"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -879,6 +881,102 @@ func TestGetPropertyStats(t *testing.T) {
 	}
 }
 
+func TestPropertyRuleCountsByID(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	property, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(user.ID, "example.com"), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	day := today.AddDate(0, 0, -1)
+	weekStart, _ := db.PropertyRuleStatsStart(today, common.TimePeriodWeek)
+	for _, ids := range [][]int32{{5, 6, 0}, {5}} {
+		var records []*common.AccessRecord
+		for i, id := range ids {
+			records = append(records, &common.AccessRecord{
+				UserID:     user.ID,
+				OrgID:      org.ID,
+				PropertyID: property.ID,
+				RuleID:     id,
+				Timestamp:  day.Add(time.Duration(i+1) * time.Hour),
+			})
+		}
+		if err := timeSeries.WriteAccessLogBatch(ctx, records); err != nil {
+			t.Fatal(err)
+		}
+	}
+	points, err := timeSeries.RetrievePropertyRuleStatsByPeriod(ctx, user.ID, org.ID, property.ID, weekStart)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(points) != 2 {
+		t.Fatalf("got %d points, want 2: %+v", len(points), points)
+	}
+	counts := make(map[int32]uint64)
+	for _, point := range points {
+		if !point.Timestamp.Equal(day) {
+			t.Errorf("unexpected day %v, want %v", point.Timestamp, day)
+		}
+		counts[point.RuleID] = point.Count
+	}
+	if counts[5] != 2 || counts[6] != 1 {
+		t.Errorf("got counts %v, want map[5:2 6:1]", counts)
+	}
+
+	t.Run("CacheAndInvalidation", func(t *testing.T) {
+		if _, ok := timeSeries.(*db.TimeSeriesDB); !ok {
+			t.Skip("requires ClickHouse")
+		}
+		checkRuleCount := func(period common.TimePeriod, want uint64) {
+			t.Helper()
+			from, _ := db.PropertyRuleStatsStart(today, period)
+			points, err := timeSeries.RetrievePropertyRuleStatsByPeriod(ctx, user.ID, org.ID, property.ID, from)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count uint64
+			for _, point := range points {
+				if point.RuleID == 5 {
+					count += point.Count
+				}
+			}
+			if count != want {
+				t.Errorf("rule 5 count for %v = %d, want %d", period, count, want)
+			}
+		}
+		points, err := timeSeries.RetrievePropertyRuleStatsByPeriod(ctx, user.ID, org.ID+1, property.ID, weekStart)
+		if err != nil || len(points) != 0 {
+			t.Fatalf("read under different org returned %v, %v; want no data", points, err)
+		}
+		checkRuleCount(common.TimePeriodWeek, 2)
+		if err := timeSeries.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
+			UserID:     user.ID,
+			OrgID:      org.ID,
+			PropertyID: property.ID,
+			RuleID:     5,
+			Timestamp:  day.Add(3 * time.Hour),
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		checkRuleCount(common.TimePeriodWeek, 2)  // Warm cache.
+		checkRuleCount(common.TimePeriodMonth, 3) // Cold cache for a different period.
+
+		if err := timeSeries.DeletePropertiesData(ctx, []int32{property.ID}); err != nil {
+			t.Fatal(err)
+		}
+		checkRuleCount(common.TimePeriodWeek, 0)
+		checkRuleCount(common.TimePeriodMonth, 0)
+	})
+}
+
 func TestGetPropertyRuleStats(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -903,46 +1001,71 @@ func TestGetPropertyRuleStats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	now := time.Now()
-	// Insert access records with rule IDs
-	accessRecords := []*common.AccessRecord{
-		{
-			UserID:     user.ID,
-			OrgID:      org.ID,
-			PropertyID: property.ID,
-			RuleID:     1, // Fake rule ID
-			Timestamp:  now.Add(-1 * time.Hour),
-		},
-		{
-			UserID:     user.ID,
-			OrgID:      org.ID,
-			PropertyID: property.ID,
-			RuleID:     2, // Another fake rule ID
-			Timestamp:  now.Add(-2 * time.Hour),
-		},
-		{
-			UserID:     user.ID,
-			OrgID:      org.ID,
-			PropertyID: property.ID,
-			RuleID:     0, // Should be filtered out
-			Timestamp:  now.Add(-3 * time.Hour),
-		},
+	day := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	var accessRecords []*common.AccessRecord
+	var evictedRuleIDs []int32
+	addMatches := func(id int32, date time.Time, count int) {
+		for i := 0; i < count; i++ {
+			accessRecords = append(accessRecords, &common.AccessRecord{
+				UserID:     user.ID,
+				OrgID:      org.ID,
+				PropertyID: property.ID,
+				RuleID:     id,
+				Timestamp:  date.Add(time.Duration(i+1) * time.Minute),
+			})
+		}
 	}
+	for i := 1; i <= 7; i++ {
+		name := fmt.Sprintf("Rule %d", i)
+		params := &dbgen.CreateDifficultyRuleParams{
+			Name:              name,
+			CreatorID:         db.Int(user.ID),
+			ConditionProperty: dbgen.RuleConditionPropertyAlways,
+			ConditionOperator: dbgen.RuleConditionOperatorEquals,
+			ActionProperty:    dbgen.RuleActionPropertyBreak,
+			Terminal:          true,
+			Enabled:           true,
+		}
+		if i == 1 || i == 3 || i == 5 {
+			params.OrgID = db.Int(org.ID)
+		} else {
+			params.PropertyID = db.Int(property.ID)
+		}
+		rule, _, err := store.Impl().CreateDifficultyRule(ctx, user, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 || i == 3 || i == 5 {
+			evictedRuleIDs = append(evictedRuleIDs, rule.ID)
+		}
+		addMatches(rule.ID, day, 8-i)
+		if i == 7 {
+			addMatches(rule.ID, day.AddDate(0, 0, -14), 9)
+		}
+	}
+	// Rule 1 is cached individually, Rule 2 only in the raw property list,
+	// and Rules 3 and 5 still exist in Postgres but are absent from both caches.
+	if _, err := store.Impl().RetrieveDifficultyRulesByPropertyIDs(ctx, map[int32]uint{property.ID: 1}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range evictedRuleIDs {
+		if !cache.Delete(ctx, db.DifficultyRuleCacheKey(id)) {
+			t.Fatalf("expected rule %d in individual cache before eviction", id)
+		}
+	}
+	addMatches(0, day, 1) // No rule matched.
 
 	if err := timeSeries.WriteAccessLogBatch(ctx, accessRecords); err != nil {
 		t.Fatalf("Failed to write access log batch: %v", err)
 	}
 
-	// Give the time series database a moment to process the writes
-	time.Sleep(100 * time.Millisecond)
-
-	// Test supported periods (week and month only)
 	periods := []struct {
 		endpoint string
-		period   common.TimePeriod
+		names    []string
+		counts   []uint64
 	}{
-		{PeriodEndpointWeek, common.TimePeriodWeek},
-		{PeriodEndpointMonth, common.TimePeriodMonth},
+		{PeriodEndpointWeek, []string{"Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Unknown Rule #2", "Other"}, []uint64{7, 6, 5, 4, 3, 3}},
+		{PeriodEndpointMonth, []string{"Rule 7", "Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Other"}, []uint64{10, 7, 6, 5, 4, 5}},
 	}
 
 	for _, p := range periods {
@@ -957,6 +1080,7 @@ func TestGetPropertyRuleStats(t *testing.T) {
 			srv.ServeHTTP(w, req)
 
 			resp := w.Result()
+			defer resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
 				t.Fatalf("Unexpected status code %v for period %s", resp.StatusCode, p.endpoint)
 			}
@@ -966,21 +1090,36 @@ func TestGetPropertyRuleStats(t *testing.T) {
 				t.Fatalf("Failed to decode response for period %s: %v", p.endpoint, err)
 			}
 
-			// Should have data since we inserted records with rule_id > 0
-			if len(stats.Usage) == 0 {
-				t.Errorf("Expected usage data but got none for %s period", p.endpoint)
+			if len(stats.Series) != len(p.names) {
+				t.Fatalf("got series %+v, want %v", stats.Series, p.names)
 			}
-
-			totalUsage := 0
-			for _, pt := range stats.Usage {
-				totalUsage += pt.Value
+			counts := make([]uint64, len(stats.Series))
+			for _, point := range stats.Data {
+				if point.Series < 0 || point.Series >= len(counts) {
+					t.Fatalf("invalid point series: %+v", point)
+				}
+				counts[point.Series] += uint64(point.Value)
 			}
-
-			// Should have 2 records (the ones with rule_id > 0)
-			if totalUsage != 2 {
-				t.Errorf("Expected 2 total usage for %s period, got %d", p.endpoint, totalUsage)
+			var wantTotal uint64
+			for i, series := range stats.Series {
+				if series.Name != p.names[i] || series.Index != i || counts[i] != p.counts[i] {
+					t.Errorf("series %d = %+v with %d matches, want %q with %d", i, series, counts[i], p.names[i], p.counts[i])
+				}
+				wantTotal += p.counts[i]
+			}
+			var total uint64
+			for _, point := range stats.Usage {
+				total += uint64(point.Value)
+			}
+			if total != wantTotal || len(stats.Usage) < 7 {
+				t.Errorf("got %d matches across %d daily buckets, want %d matches and zero-filled days", total, len(stats.Usage), wantTotal)
 			}
 		})
+	}
+	for _, id := range evictedRuleIDs {
+		if _, err := cache.Get(ctx, db.DifficultyRuleCacheKey(id)); err != db.ErrCacheMiss {
+			t.Errorf("rule %d cache lookup after report: got %v, want cache miss", id, err)
+		}
 	}
 }
 
@@ -3446,4 +3585,193 @@ func TestMovePropertyAttachedToFormFailsGracefully(t *testing.T) {
 	if len(properties) != 1 || properties[0].ID != property.ID {
 		t.Error("Property should not have been moved")
 	}
+}
+
+type midnightRuleStatsStore struct {
+	*db.MemoryTimeSeries
+}
+
+func (s midnightRuleStatsStore) RetrievePropertyRuleStatsByPeriod(
+	ctx context.Context,
+	userID, orgID, propertyID int32,
+	from time.Time,
+) ([]common.RuleTimeCount, error) {
+	time.Sleep(time.Second)
+	return s.MemoryTimeSeries.RetrievePropertyRuleStatsByPeriod(ctx, userID, orgID, propertyID, from)
+}
+
+func TestGetPropertyRuleStatsKeepsMonthEndWindow(t *testing.T) {
+	cache := db.NewStaticCache[db.CacheKey, any](10, &db.CacheMissingValue{})
+	ts := midnightRuleStatsStore{MemoryTimeSeries: db.NewMemoryTimeSeries()}
+	s := &Server{
+		Store:      db.NewBusinessEx(nil, cache),
+		TimeSeries: ts,
+		IDHasher:   common.NewIDHasher(config.NewStaticValue(common.IDHasherSaltKey, "salt")),
+	}
+	synctest.Test(t, func(t *testing.T) {
+		const userID, orgID, propertyID = 1, 2, 3
+		sess := session.NewSessionWithAuthority(session.Authority{
+			State:  session.StateAuthenticated,
+			UserID: userID,
+		}, session.NewPayload(t.Name(), &session.StubSessionStore{}))
+		ctx := context.WithValue(t.Context(), common.SessionContextKey, sess)
+		for key, value := range map[db.CacheKey]any{
+			db.UserCacheKey(userID): &dbgen.User{
+				ID:      userID,
+				Enabled: true,
+			},
+			db.OrgCacheKey(orgID): &dbgen.Organization{
+				ID:     orgID,
+				UserID: db.Int(userID),
+			},
+			db.PropertyByIDCacheKey(propertyID): &dbgen.Property{
+				ID:         propertyID,
+				OrgID:      db.Int(orgID),
+				OrgOwnerID: db.Int(userID),
+			},
+		} {
+			if err := cache.Set(ctx, key, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+		midnight := time.Date(2026, time.April, 1, 0, 0, 0, 0, time.UTC)
+		time.Sleep(midnight.Add(-time.Second).Sub(time.Now()))
+		firstDay := time.Date(2026, time.March, 3, 0, 0, 0, 0, time.UTC)
+		if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
+			UserID:     userID,
+			OrgID:      orgID,
+			PropertyID: propertyID,
+			Timestamp:  firstDay,
+			RuleID:     5,
+		}, {
+			UserID:     userID,
+			OrgID:      orgID,
+			PropertyID: propertyID,
+			Timestamp:  midnight,
+			RuleID:     6,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/", nil)
+		req.SetPathValue(common.ParamOrg, s.IDHasher.Encrypt(orgID))
+		req.SetPathValue(common.ParamProperty, s.IDHasher.Encrypt(propertyID))
+		req.SetPathValue(common.ParamPeriod, PeriodEndpointMonth)
+		w := httptest.NewRecorder()
+		s.getPropertyRuleStats(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("got status %d, want 200: %s", w.Code, w.Body)
+		}
+		var response PropertyRuleStatsResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(response.Usage); got != 29 {
+			t.Fatalf("got %d days, want 29 (March 3 through March 31)", got)
+		}
+		if len(response.Series) != 1 {
+			t.Errorf("got %d series, want only the rule matched in March", len(response.Series))
+		}
+		if response.Usage[0].Date != firstDay.Unix() || response.Usage[0].Value != 1 || response.Usage[28].Date != midnight.AddDate(0, 0, -1).Unix() {
+			t.Errorf("unexpected monthly boundaries or count: first=%+v last=%+v", response.Usage[0], response.Usage[28])
+		}
+	})
+}
+
+func TestBuildPropertyRuleStatsResponseUsesCachedOrgRules(t *testing.T) {
+	ctx := t.Context()
+	cache := db.NewStaticCache[db.CacheKey, any](10, &db.CacheMissingValue{})
+	s := &Server{Store: db.NewBusinessEx(nil, cache)}
+	org := &dbgen.Organization{ID: 1}
+	property := &dbgen.Property{ID: 2}
+	if err := cache.Set(ctx, db.RawOrgRulesCacheKey(org.ID), []*dbgen.DifficultyRule{
+		{
+			ID:    3,
+			OrgID: db.Int(org.ID),
+			Name:  "Cached organization rule",
+		},
+		{
+			ID:    4,
+			OrgID: db.Int(org.ID + 1),
+			Name:  "Another organization's rule",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().UTC().Truncate(24 * time.Hour)
+	response := s.buildPropertyRuleStatsResponse(ctx, org, property, day, day.AddDate(0, 0, 1), []common.RuleTimeCount{
+		{
+			Timestamp: day,
+			RuleID:    3,
+			Count:     2,
+		},
+		{
+			Timestamp: day,
+			RuleID:    4,
+			Count:     1,
+		},
+	})
+	if len(response.Series) != 2 {
+		t.Fatalf("got %d rule series, want 2", len(response.Series))
+	}
+	if got := response.Series[0].Name; got != "Cached organization rule" {
+		t.Errorf("cached organization rule name = %q", got)
+	}
+	if got := response.Series[1].Name; got != "Unknown Rule #1" {
+		t.Errorf("out-of-scope rule name = %q, want Unknown Rule #1", got)
+	}
+}
+
+func TestBuildPropertyRuleStatsResponseRanksDisplayedDays(t *testing.T) {
+	cache := db.NewStaticCache[db.CacheKey, any](10, &db.CacheMissingValue{})
+	s := &Server{Store: db.NewBusinessEx(nil, cache)}
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		org := &dbgen.Organization{ID: 1}
+		property := &dbgen.Property{ID: 2}
+		const recentRuleID = 6
+		if err := cache.Set(ctx, db.DifficultyRuleCacheKey(recentRuleID), &dbgen.DifficultyRule{
+			ID:         recentRuleID,
+			PropertyID: db.Int(property.ID),
+			Name:       "Recent rule",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(24*time.Hour - time.Second)
+		today := time.Now().UTC().Truncate(24 * time.Hour)
+		oldestDay := today.AddDate(0, 0, -7)
+		var points []common.RuleTimeCount
+		for id := int32(1); id < recentRuleID; id++ {
+			points = append(points, common.RuleTimeCount{
+				Timestamp: oldestDay,
+				RuleID:    id,
+				Count:     100,
+			})
+		}
+		points = append(points, common.RuleTimeCount{
+			Timestamp: today,
+			RuleID:    recentRuleID,
+			Count:     7,
+		})
+
+		until := today.AddDate(0, 0, 1)
+		sameDay := s.buildPropertyRuleStatsResponse(ctx, org, property, oldestDay, until, points)
+		if len(sameDay.Series) != 6 || sameDay.Series[5].Name != "Other" || len(sameDay.Usage) != 8 {
+			t.Fatal("expected five named rules and Other across eight daily buckets")
+		}
+		if sameDay.Usage[0].Value != 500 || sameDay.Usage[7].Value != 7 {
+			t.Errorf("same-day counts = %d and %d, want 500 and 7", sameDay.Usage[0].Value, sameDay.Usage[7].Value)
+		}
+
+		time.Sleep(time.Second)
+		nextDay := s.buildPropertyRuleStatsResponse(ctx, org, property, oldestDay.AddDate(0, 0, 1), until.AddDate(0, 0, 1), points)
+		if len(nextDay.Series) != 1 || nextDay.Series[0].Name != "Recent rule" {
+			t.Fatalf("expected only the recent rule after midnight, got %d series", len(nextDay.Series))
+		}
+		if len(nextDay.Usage) != 8 || nextDay.Usage[0].Date != oldestDay.AddDate(0, 0, 1).Unix() {
+			t.Fatal("expected the displayed window to advance by one day")
+		}
+		if len(nextDay.Data) != 8 || nextDay.Data[6].Date != today.Unix() || nextDay.Data[6].Value != 7 {
+			t.Fatal("expected all seven recent matches to remain in the named series")
+		}
+	})
 }
