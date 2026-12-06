@@ -148,6 +148,7 @@ export class CaptchaWidget {
 
     _updateCaptchaElement(captchaEl) {
         captchaEl.setAttribute('lang', this._options.lang);
+        captchaEl.setAttribute('data-string-set', this._options.stringSet);
         captchaEl.setAttribute('theme', this._options.theme);
         captchaEl.setAttribute('extra-styles', this._options.styles);
 
@@ -184,6 +185,7 @@ export class CaptchaWidget {
             sitekey: sitekey || this._element.dataset["sitekey"] || "",
             displayMode: this._element.dataset["displayMode"] || "widget",
             lang: this._element.dataset["lang"] || "auto",
+            stringSet: this._element.dataset["stringSet"] || "default",
             theme: this._element.dataset["theme"] || "light",
             styles: this._element.dataset["styles"] || "",
             storeVariable: this._element.dataset["storeVariable"] || null,
@@ -202,7 +204,7 @@ export class CaptchaWidget {
                 lang = navigator.language || navigator.userLanguage || '';
             }
             if (typeof lang === 'string' && lang.length >= 2) {
-                this._options.lang = lang.split('-')[0].toLowerCase();
+                this._options.lang = lang;
             }
         }
     }
