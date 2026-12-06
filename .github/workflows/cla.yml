@@ -2,6 +2,9 @@ name: "CLA Assistant"
 on:
   issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
+  # Fork PRs need the base repository token and the signature-store secret. Do not check out PR code here.
+  # In Settings > Actions > Policies, scope an active event policy to this file and allow both triggers.
+  # https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution
   pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened,closed,synchronize]
 
