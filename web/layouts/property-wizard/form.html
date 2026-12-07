@@ -1,3 +1,4 @@
+{{ if .Params.FromOnboarding }}<input type="hidden" name="{{ .Const.Onboarding }}" value="true">{{ end }}
 <div class="space-y-4">
     {{- if .Params.ErrorMessage -}}
     {{ template "error-message.html" .Params.ErrorMessage }}

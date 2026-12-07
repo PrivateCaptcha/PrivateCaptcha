@@ -48,10 +48,29 @@
 
 <div class="mx-auto w-full max-w-3xl py-10">
     <div>
+        {{ if .Params.APIKeySecret }}
+        <div hx-history="false">
+            <h3 class="pc-wizard-section-title">Your API key</h3>
+            <div class="pc-code-block mt-2">
+                <div class="flex items-center gap-x-3 p-4">
+                    <code class="pc-code-snippet min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-sm">{{ .Params.APIKeySecret }}</code>
+                    <button type="button" title="Copy to clipboard" aria-label="Copy API key"
+                        class="shrink-0 text-pc-grey-600 hover:text-pc-green-hover focus:text-pc-green"
+                        onclick="navigator.clipboard.writeText(this.previousElementSibling.textContent);">
+                        <svg aria-hidden="true" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 5H6a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2v-1M8 5a2 2 0 002 2h2a2 2 0 002-2M8 5a2 2 0 012-2h2a2 2 0 012 2m0 0h2a2 2 0 012 2v3m2 4H10m0 0l3-3m-3 3l3 3"/>
+                        </svg>
+                    </button>
+                </div>
+            </div>
+            <p class="mt-2 pc-wizard-section-desc">Save this key now. You won't be able to view it again.</p>
+        </div>
+        {{ else }}
         <div class="-mt-2 -ml-2 flex flex-wrap items-baseline">
             <h3 class="mt-2 ml-2 pc-wizard-section-title">Required:</h3>
             <p class="mt-1 ml-5 truncate pc-wizard-section-desc"><a target="_blank" class="pc-internal-form-button pc-internal-form-button-secondary" href="{{ relURL .Const.SettingsEndpoint }}?{{ $.Const.Tab }}={{ $.Const.APIKeysEndpoint }}">Create an API key</a></p>
         </div>
+        {{ end }}
         <ul class="mt-10 grid grid-cols-1 gap-x-6 gap-y-8 lg:grid-cols-2 xl:gap-x-8">
             {{ range $item := $.Data.integrations.other }}
             {{ template "integration-item" dict "icon" .icon "name" .name "ready" .ready "link" .link "cdn" $.Ctx.CDN }}

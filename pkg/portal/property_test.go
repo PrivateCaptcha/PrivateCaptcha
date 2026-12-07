@@ -537,6 +537,150 @@ func TestPostNewOrgPropertyNormalizesDomainCase(t *testing.T) {
 	}
 }
 
+func TestOnboardingWizardAPIKey(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	for _, tc := range []struct {
+		name             string
+		firstSession     bool
+		onboarding       bool
+		existingProperty bool
+		wantKey          bool
+	}{
+		{name: "first wizard from onboarding", firstSession: true, onboarding: true, wantKey: true},
+		{
+			name:         "first wizard from dashboard",
+			firstSession: true,
+			wantKey:      !server.isEnterprise(),
+		},
+		{name: "returning session", onboarding: true},
+		{name: "second property in first session", firstSession: true, onboarding: true, existingProperty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mux := http.NewServeMux()
+			server.Setup(portalDomain(), common.NoopMiddleware).Register(mux)
+			cookie, err := portal_tests.AuthenticateSuite(ctx, user.Email, mux, server.XSRF, server.Sessions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			orgID := server.IDHasher.Encrypt(int(org.ID))
+			orgPath := server.PartsURL(common.OrgEndpoint, orgID)
+			get := requestWithSessionCookie(http.MethodGet, orgPath, cookie).WithContext(ctx)
+			sess, err := server.Sessions.Get(get)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.firstSession {
+				if err := sess.Set(ctx, session.KeyFirstSession, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mux.ServeHTTP(httptest.NewRecorder(), get) // Warm the same caches as opening the dashboard.
+			if tc.existingProperty {
+				params := db.NewDefaultPropertyParams("Existing site", "existing.example.com", user.ID)
+				if _, _, err := store.Impl().CreateNewProperty(ctx, params, org); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			form := url.Values{
+				common.ParamName:        {"First website"},
+				common.ParamDomain:      {"example.com"},
+				common.ParamIgnoreError: {"on"},
+			}
+			if tc.onboarding {
+				form.Set(common.ParamOnboarding, "true")
+			}
+			post := func(path string, values url.Values) *http.Request {
+				req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(values.Encode())).WithContext(ctx)
+				req.AddCookie(cookie)
+				req.Header.Set(common.HeaderContentType, common.ContentTypeURLEncoded)
+				req.SetPathValue(common.ParamOrg, orgID)
+				return req
+			}
+			newPropertyPath := server.PartsURL(common.OrgEndpoint, orgID, common.PropertyEndpoint, common.NewEndpoint)
+			vm, err := server.postNewOrgProperty(httptest.NewRecorder(), post(newPropertyPath, form))
+			if err != nil || vm.View != propertyWizardClientSetupTemplate {
+				t.Fatalf("creating property did not reach client setup: %v", err)
+			}
+			client := vm.Model.(*propertyIntegrationsRenderContext)
+			if (client.OnboardingToken != "") != tc.wantKey {
+				t.Fatalf("onboarding token present = %t, want %t", client.OnboardingToken != "", tc.wantKey)
+			}
+			setupPath := server.PartsURL(common.OrgEndpoint, orgID, common.PropertyEndpoint, client.Property.ID, common.ServerSetupEndpoint)
+			setup := func(method string, token string) string {
+				t.Helper()
+				req := post(setupPath, url.Values{common.ParamOnboarding: {token}})
+				req.Method = method
+				req.SetPathValue(common.ParamProperty, client.Property.ID)
+				vm, err := server.getPropertyWizardServerStep(httptest.NewRecorder(), req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return vm.Model.(*propertyIntegrationsRenderContext).APIKeySecret
+			}
+			if setup(http.MethodGet, client.OnboardingToken) != "" || setup(http.MethodPost, "invalid") != "" {
+				t.Fatal("server setup disclosed a key without an authorized onboarding POST")
+			}
+			postSetup := func(csrf string) *httptest.ResponseRecorder {
+				req := post(setupPath, url.Values{common.ParamOnboarding: {client.OnboardingToken}})
+				req.Header.Set(common.HeaderHtmxRequest, "true")
+				if csrf != "" {
+					req.Header.Set(common.HeaderCSRFToken, csrf)
+				}
+				w := httptest.NewRecorder()
+				mux.ServeHTTP(w, req)
+				return w
+			}
+			if tc.wantKey {
+				if w := postSetup(""); w.Code != http.StatusUnauthorized {
+					t.Fatalf("server setup without CSRF token returned %d, want 401", w.Code)
+				}
+			}
+			secret := setup(http.MethodPost, client.OnboardingToken)
+			if (secret != "") != tc.wantKey {
+				t.Fatalf("key secret present = %t, want %t", secret != "", tc.wantKey)
+			}
+			// Replay before retrieving the user key list, which would populate its cache.
+			if setup(http.MethodPost, client.OnboardingToken) != "" {
+				t.Fatal("replaying server setup returned a key")
+			}
+			if w := postSetup(server.XSRF.Token(strconv.Itoa(int(user.ID)))); w.Code != http.StatusOK || !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+				t.Fatalf("server setup response status = %d, cache policy = %q", w.Code, w.Header().Get("Cache-Control"))
+			}
+			keys, err := store.Impl().RetrieveUserAPIKeys(ctx, user.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tc.wantKey {
+				if len(keys) != 0 {
+					t.Fatal("ineligible wizard created a key")
+				}
+				return
+			}
+			if len(keys) != 1 {
+				t.Fatalf("created %d keys, want 1", len(keys))
+			}
+			key := keys[0]
+			if key.Name != "Auto-created API key" || key.Scope != dbgen.ApiKeyScopePuzzle || key.OrgID != db.Int(org.ID) {
+				t.Fatal("created key does not have the expected name and scope")
+			}
+			if !key.ExpiresAt.Valid || key.Period != 365*24*time.Hour || time.Until(key.ExpiresAt.Time) < 364*24*time.Hour {
+				t.Fatal("created key does not expire in one year")
+			}
+			if secret != db.UUIDToSecret(key.ExternalID) {
+				t.Fatal("shown secret does not match the created key")
+			}
+		})
+	}
+}
+
 func TestMoveProperty(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")

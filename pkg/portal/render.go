@@ -138,6 +138,7 @@ type RenderConstants struct {
 	MonthlyReport                   string
 	ClientSetupEndpoint             string
 	ServerSetupEndpoint             string
+	Onboarding                      string
 	TestEndpoint                    string
 	Body                            string
 	Query                           string
@@ -277,6 +278,7 @@ func NewRenderConstants() *RenderConstants {
 		MonthlyReport:                   common.ParamMonthlyReport,
 		ClientSetupEndpoint:             common.ClientSetupEndpoint,
 		ServerSetupEndpoint:             common.ServerSetupEndpoint,
+		Onboarding:                      common.ParamOnboarding,
 		TestEndpoint:                    common.TestEndpoint,
 		Body:                            common.ParamBody,
 		Query:                           common.ParamQuery,

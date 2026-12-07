@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/db"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/puzzle"
+	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/session"
 	"golang.org/x/net/idna"
 )
 
@@ -57,12 +59,13 @@ type difficultyLevelsRenderContext struct {
 type propertyWizardRenderContext struct {
 	CsrfRenderContext
 	AlertRenderContext
-	Name        string
-	Domain      string
-	NameError   string
-	DomainError string
-	CurrentOrg  *UserOrg
-	Step        int
+	Name           string
+	Domain         string
+	NameError      string
+	DomainError    string
+	CurrentOrg     *UserOrg
+	Step           int
+	FromOnboarding bool
 }
 
 type UserProperty struct {
@@ -142,6 +145,10 @@ func (pc *propertySettingsRenderContext) UpdateLevels() {
 type propertyIntegrationsRenderContext struct {
 	propertyDashboardRenderContext
 	Sitekey string
+	// OnboardingToken is short-lived, signed proof that the session and organization passed eligibility checks
+	// before this property was created. Creation invalidates the property caches, so server setup needs this proof.
+	OnboardingToken string
+	APIKeySecret    string
 }
 
 type propertyAuditLogsRenderContext struct {
@@ -309,6 +316,7 @@ func (s *Server) getNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vie
 
 	data := &propertyWizardRenderContext{
 		CsrfRenderContext: s.CreateCsrfContext(user),
+		FromOnboarding:    common.ParseBoolean(r.URL.Query().Get(common.ParamOnboarding)),
 		CurrentOrg: &UserOrg{
 			Name:  org.Name,
 			ID:    s.IDHasher.Encrypt(int(org.ID)),
@@ -463,7 +471,8 @@ func (s *Server) echoPuzzle(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*ViewModel, error) {
 	ctx := r.Context()
-	user, err := s.SessionUser(ctx, s.Session(w, r))
+	sess := s.Session(w, r)
+	user, err := s.SessionUser(ctx, sess)
 	if err != nil {
 		return nil, err
 	}
@@ -489,6 +498,7 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 		CsrfRenderContext:  s.CreateCsrfContext(user),
 		AlertRenderContext: AlertRenderContext{},
 		CurrentOrg:         orgToUserOrg(org, user.ID, s.IDHasher),
+		FromOnboarding:     common.ParseBoolean(r.PostForm.Get(common.ParamOnboarding)),
 	}
 
 	renderCtx.Name = strings.TrimSpace(r.FormValue(common.ParamName))
@@ -517,6 +527,11 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 		return &ViewModel{Model: renderCtx, View: createPropertyTemplate, IsNew: false}, nil
 	}
 
+	// Creating the property invalidates these caches, so check before the write.
+	firstSession, _ := sess.Get(ctx, session.KeyFirstSession).(bool)
+	// Community has no onboarding popup, so its wizard does not send the flag.
+	onboardingEligible := firstSession && (renderCtx.FromOnboarding || !s.isEnterprise()) && org.UserID == db.Int(user.ID) &&
+		s.Store.Impl().GetCachedOnboardingAPIKeyEligibility(ctx, user.ID, org.ID, 0)
 	params := db.NewDefaultPropertyParams(renderCtx.Name, domain, user.ID)
 	property, auditEvent, err := s.Store.Impl().CreateNewProperty(ctx, params, org)
 	if err != nil {
@@ -537,6 +552,9 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 		Sitekey: db.UUIDToSiteKey(property.ExternalID),
 	}
 	integrationsCtx.Tab = -1
+	if onboardingEligible {
+		integrationsCtx.OnboardingToken = s.XSRF.Token(onboardingAPIKeyTokenScope(sess, property))
+	}
 
 	return &ViewModel{Model: integrationsCtx, View: propertyWizardClientSetupTemplate, AuditEvents: singleAuditEvents(auditEvent), IsNew: true}, nil
 }
@@ -551,12 +569,73 @@ func (s *Server) getPropertyWizardClientStep(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) getPropertyWizardServerStep(w http.ResponseWriter, r *http.Request) (*ViewModel, error) {
-	ctx, err := s.getPropertyIntegrations(w, r)
+	dashboard, property, err := s.getOrgProperty(w, r)
 	if err != nil {
 		return nil, err
 	}
 
-	return &ViewModel{Model: ctx, View: propertyWizardServerSetupTemplate, IsNew: true}, nil
+	renderCtx := newPropertyIntegrationsContext(dashboard, property)
+	vm := &ViewModel{Model: renderCtx, View: propertyWizardServerSetupTemplate, IsNew: true}
+	if r.Method == http.MethodPost {
+		common.WriteHeaders(w, common.NoCacheHeaders)
+		renderCtx.APIKeySecret, vm.AuditEvents = s.maybeCreateOnboardingAPIKey(s.Session(w, r), r, property)
+	}
+	return vm, nil
+}
+
+func onboardingAPIKeyTokenScope(sess *session.Session, property *dbgen.Property) string {
+	return fmt.Sprintf("onboarding-api-key:%s:%d:%d", sess.ID(), property.OrgID.Int32, property.ID)
+}
+
+func (s *Server) maybeCreateOnboardingAPIKey(sess *session.Session, r *http.Request, property *dbgen.Property) (string, []*common.AuditLogEvent) {
+	ctx := r.Context()
+	firstSession, _ := sess.Get(ctx, session.KeyFirstSession).(bool)
+	if !firstSession || r.ParseForm() != nil || !s.XSRF.VerifyToken(r.PostForm.Get(common.ParamOnboarding), onboardingAPIKeyTokenScope(sess, property)) {
+		return "", nil
+	}
+	user, err := s.SessionUser(ctx, sess)
+	if err != nil || property.OrgOwnerID != db.Int(user.ID) || property.CreatorID != db.Int(user.ID) ||
+		!s.Store.Impl().GetCachedOnboardingAPIKeyEligibility(ctx, user.ID, property.OrgID.Int32, property.ID) {
+		return "", nil
+	}
+
+	const period = 365 * 24 * time.Hour
+	tnow := time.Now().UTC()
+	rate, burst := s.apiKeyRateLimits(ctx, user, dbgen.ApiKeyScopePuzzle)
+	var key *dbgen.APIKey
+	auditEvents, err := s.Store.WithTx(ctx, func(impl *db.BusinessStoreImpl) ([]*common.AuditLogEvent, error) {
+		// CreateAPIKey invalidates the user's key list. Keep a claim in the same
+		// transaction as the key so a cold cache or concurrent retry cannot create another.
+		claim := fmt.Sprintf("onboarding-api-key:%d", user.ID)
+		if _, err := impl.AcquireLock(ctx, claim, nil, tnow.Add(period)); err != nil {
+			return nil, err
+		}
+		created, event, err := impl.CreateAPIKey(ctx, user, &dbgen.CreateAPIKeyParams{
+			Name:              "Quickstart API key",
+			OrgID:             property.OrgID,
+			Scope:             dbgen.ApiKeyScopePuzzle,
+			Period:            period,
+			ExpiresAt:         db.Timestampz(tnow.Add(period)),
+			RequestsPerSecond: rate,
+			RequestsBurst:     burst,
+		})
+		key = created
+		return singleAuditEvents(event), err
+	})
+	if err != nil {
+		if !errors.Is(err, db.ErrLocked) {
+			slog.ErrorContext(ctx, "Failed to create onboarding API key", "userID", user.ID, "propertyID", property.ID, common.ErrAttr(err))
+		}
+		return "", nil
+	}
+
+	secret := db.UUIDToSecret(key.ExternalID)
+	go common.RunAdHocFunc(common.CopyTraceID(ctx, context.Background()), func(bctx context.Context) error {
+		return s.createAPIKeyExpiryNotifications(bctx, key, &userAPIKey{
+			Secret: secret,
+		})
+	})
+	return secret, auditEvents
 }
 
 func (s *Server) propertyStatsScope(w http.ResponseWriter, r *http.Request) (*dbgen.Property, common.TimePeriod) {
@@ -648,6 +727,9 @@ func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Reques
 	}
 	ctx := r.Context()
 	orgID := property.OrgID.Int32
+	// NOTE: it is possible that on cache miss we will return something and then on cached entry we will hit this if
+	// (this is reconciled on client-side that hides user-agent data if the main data is empty)
+	// In any case this is a very special edge-case due to absent hourly aggregate table in ClickHouse (details below)
 	if points, ok := s.TimeSeries.GetCachedPropertyStatsByPeriod(ctx, orgID, property.ID, period); ok && !hasPropertyStatsData(points) {
 		common.SendJSONResponse(ctx, w, PropertyUserAgentStatsResponse{
 			Browsers: []common.UserAgentCount{},
@@ -832,7 +914,10 @@ func (s *Server) getPropertyIntegrations(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		return nil, err
 	}
+	return newPropertyIntegrationsContext(dashboardCtx, property), nil
+}
 
+func newPropertyIntegrationsContext(dashboardCtx *propertyDashboardRenderContext, property *dbgen.Property) *propertyIntegrationsRenderContext {
 	renderCtx := &propertyIntegrationsRenderContext{
 		propertyDashboardRenderContext: *dashboardCtx,
 		Sitekey:                        db.UUIDToSiteKey(property.ExternalID),
@@ -840,7 +925,7 @@ func (s *Server) getPropertyIntegrations(w http.ResponseWriter, r *http.Request)
 
 	renderCtx.Tab = propertyIntegrationsTabIndex
 
-	return renderCtx, nil
+	return renderCtx
 }
 
 func (s *Server) getPropertyIntegrationsTab(w http.ResponseWriter, r *http.Request) (*ViewModel, error) {

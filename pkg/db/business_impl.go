@@ -3032,6 +3032,38 @@ func (impl *BusinessStoreImpl) RetrieveUserAPIKeys(ctx context.Context, userID i
 	return keys, err
 }
 
+// GetCachedOnboardingAPIKeyEligibility checks for existing activity without loading cold caches.
+// propertyID is zero before creation; afterward only the wizard's new property may be present.
+func (impl *BusinessStoreImpl) GetCachedOnboardingAPIKeyEligibility(ctx context.Context, userID, orgID, propertyID int32) bool {
+	orgs, err := FetchCachedArray[dbgen.GetUserOrganizationsRow](ctx, impl.cache, UserOrgsCacheKey(userID))
+	if err != nil || len(orgs) != 1 || orgs[0] == nil || orgs[0].Organization.ID != orgID || orgs[0].Level != dbgen.AccessLevelOwner {
+		return false
+	}
+	cacheReadOK := func(err error) bool {
+		return err == nil || errors.Is(err, ErrCacheMiss) || errors.Is(err, ErrNegativeCacheHit)
+	}
+	for _, sort := range orgPropertiesSorts {
+		properties, err := FetchCachedArray[dbgen.Property](ctx, impl.cache, orgPropertiesCacheKey(orgID, sort))
+		if !cacheReadOK(err) || (len(properties) > 0 &&
+			(propertyID == 0 || len(properties) != 1 || properties[0] == nil || properties[0].ID != propertyID)) {
+			return false
+		}
+	}
+	if forms, err := FetchCachedArray[dbgen.Form](ctx, impl.cache, OrgFormsCacheKey(orgID, orgFormsCacheKeyStr)); !cacheReadOK(err) || len(forms) > 0 {
+		return false
+	}
+	if count, err := FetchCachedOne[int64](ctx, impl.cache, userPropertiesCountCacheKey(userID)); !cacheReadOK(err) ||
+		(err == nil && (count == nil || (*count != 0 && (*count != 1 || propertyID == 0)))) {
+		return false
+	}
+	if count, err := FetchCachedOne[int64](ctx, impl.cache, userFormsCountCacheKey(userID)); !cacheReadOK(err) ||
+		(err == nil && (count == nil || *count != 0)) {
+		return false
+	}
+	keys, err := FetchCachedArray[dbgen.APIKey](ctx, impl.cache, UserAPIKeysCacheKey(userID))
+	return cacheReadOK(err) && len(keys) == 0
+}
+
 func (impl *BusinessStoreImpl) CreateAPIKey(ctx context.Context, user *dbgen.User, params *dbgen.CreateAPIKeyParams) (*dbgen.APIKey, *common.AuditLogEvent, error) {
 	if len(params.Name) == 0 {
 		return nil, nil, ErrInvalidInput

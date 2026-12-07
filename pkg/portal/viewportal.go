@@ -642,6 +642,7 @@ func (s *Server) BuildViewPortalPages() []ViewPortalPage {
 				return &propertyIntegrationsRenderContext{
 					propertyDashboardRenderContext: propDash(propertyIntegrationsTabIndex, a),
 					Sitekey:                        db.TestPropertySitekey,
+					APIKeySecret:                   db.APIKeyPrefix + "preview-only-api-key",
 				}
 			},
 		},
