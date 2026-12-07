@@ -60,7 +60,10 @@ var (
 		},
 		"default": func(def, val any) any {
 			if (val == nil) || (val == "") || (val == 0) || (val == false) {
-				return def
+				val = def
+			}
+			if s, ok := val.(string); ok {
+				return template.URL(s)
 			}
 			return val
 		},
