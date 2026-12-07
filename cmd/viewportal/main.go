@@ -45,17 +45,35 @@ var (
 	assetVersion string
 )
 
-func alertFromQuery(r *http.Request) portal.AlertRenderContext {
+func previewQuery(r *http.Request) url.Values {
+	query := r.URL.Query()
+	ref := r.Referer()
+	if ref == "" {
+		return query
+	}
+	page, err := url.Parse(ref)
+	if err != nil {
+		return query
+	}
+	for key, values := range page.Query() {
+		if query.Get(key) == "" {
+			query[key] = values
+		}
+	}
+	return query
+}
+
+func alertFromQuery(query url.Values) portal.AlertRenderContext {
 	return portal.AlertRenderContext{
-		InfoMessage:    r.URL.Query().Get("info"),
-		WarningMessage: r.URL.Query().Get("warn"),
-		SuccessMessage: r.URL.Query().Get("success"),
-		ErrorMessage:   r.URL.Query().Get("error"),
+		InfoMessage:    query.Get("info"),
+		WarningMessage: query.Get("warn"),
+		SuccessMessage: query.Get("success"),
+		ErrorMessage:   query.Get("error"),
 	}
 }
 
-func enterpriseFromQuery(r *http.Request) bool {
-	v := r.URL.Query().Get("enterprise")
+func enterpriseFromQuery(query url.Values) bool {
+	v := query.Get("enterprise")
 	if v == "" {
 		return true
 	}
@@ -108,7 +126,8 @@ func stubGateCompleteHandler(w http.ResponseWriter, r *http.Request) {
 func servePage(p portal.ViewPortalPage) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := r.Context()
-		alert := alertFromQuery(r)
+		query := previewQuery(r)
+		alert := alertFromQuery(query)
 		model := p.ModelFunc(alert)
 
 		reqCtx := &portal.RequestContext{
@@ -134,7 +153,7 @@ func servePage(p portal.ViewPortalPage) http.HandlerFunc {
 
 		platformCtx := &portal.PlatformRenderContext{
 			GitCommit:  assetVersion,
-			Enterprise: enterpriseFromQuery(r),
+			Enterprise: enterpriseFromQuery(query),
 			//Argon2IDMemoryBudget: config.NewStaticValue(common.Argon2IDMemoryBudgetKey, "256"),
 		}
 
@@ -159,12 +178,20 @@ func registerLogoutRoute(router *http.ServeMux, server *portal.Server) {
 }
 
 func previewWithoutData(r *http.Request) bool {
-	if mode := r.URL.Query().Get("data"); mode != "" {
-		return mode == "no"
+	return previewQuery(r).Get("data") == "no"
+}
+
+func withStatsDelay(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		timer := time.NewTimer(randv2.N(time.Second))
+		defer timer.Stop()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-timer.C:
+			handler(w, r)
+		}
 	}
-	// Chart requests are same-origin, so the referring page carries the preview option.
-	page, err := url.Parse(r.Referer())
-	return err == nil && page.Query().Get("data") == "no"
 }
 
 func stubPropertyStatsPeriod(period string) (points, shift int) {
@@ -200,18 +227,19 @@ func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
 		timestamp = func(i int) time.Time { return now.AddDate(0, -i, 0) }
 	}
 	requested := make([]*portal.PropertyStatsPoint, 0, points)
-	for i := points - 1; i >= 0; i-- {
+	verified := make([]*portal.PropertyStatsPoint, 0, points)
+	// Shuffle the counts so the chart varies while its total still matches the user-agent breakdown.
+	for i, sample := range randv2.Perm(points) {
+		date := timestamp(points - 1 - i).Unix()
+		count := (sample + 1) * 5 * (1 + shift)
+		verifyPercent := 70 + randv2.IntN(21)
 		requested = append(requested, &portal.PropertyStatsPoint{
-			Date:  timestamp(i).Unix(),
-			Value: (points - i) * 5 * (1 + shift),
+			Date:  date,
+			Value: count,
 		})
-	}
-
-	verified := make([]*portal.PropertyStatsPoint, 0, len(requested))
-	for _, pt := range requested {
 		verified = append(verified, &portal.PropertyStatsPoint{
-			Date:  pt.Date,
-			Value: pt.Value * 80 / 100,
+			Date:  date,
+			Value: count * verifyPercent / 100,
 		})
 	}
 
@@ -457,34 +485,34 @@ func main() {
 	orgStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}",
 		common.OrgEndpoint, common.ParamOrg,
 		common.StatsEndpoint, common.ParamPeriod)
-	router.HandleFunc(orgStatsPattern, stubOrgStatsHandler)
+	router.HandleFunc(orgStatsPattern, withStatsDelay(stubOrgStatsHandler))
 
 	statsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
 		common.OrgEndpoint, common.ParamOrg,
 		common.PropertyEndpoint, common.ParamProperty,
 		common.StatsEndpoint, common.ParamPeriod)
-	router.HandleFunc(statsPattern, stubPropertyStatsHandler)
+	router.HandleFunc(statsPattern, withStatsDelay(stubPropertyStatsHandler))
 	userAgentStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
 		common.OrgEndpoint, common.ParamOrg,
 		common.PropertyEndpoint, common.ParamProperty,
 		common.UserAgentStatsEndpoint, common.ParamPeriod)
-	router.HandleFunc(userAgentStatsPattern, stubPropertyUserAgentStatsHandler)
+	router.HandleFunc(userAgentStatsPattern, withStatsDelay(stubPropertyUserAgentStatsHandler))
 
 	formStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
 		common.OrgEndpoint, common.ParamOrg,
 		common.FormEndpoint, common.ParamForm,
 		common.StatsEndpoint, common.ParamPeriod)
-	router.HandleFunc(formStatsPattern, stubFormStatsHandler)
+	router.HandleFunc(formStatsPattern, withStatsDelay(stubFormStatsHandler))
 
 	ruleStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
 		common.OrgEndpoint, common.ParamOrg,
 		common.PropertyEndpoint, common.ParamProperty,
 		common.RuleStatsEndpoint, common.ParamPeriod)
-	router.HandleFunc(ruleStatsPattern, stubRuleStatsHandler)
+	router.HandleFunc(ruleStatsPattern, withStatsDelay(stubRuleStatsHandler))
 
 	accountStatsPattern := fmt.Sprintf("/portal/%s/%s",
 		common.UserEndpoint, common.StatsEndpoint)
-	router.HandleFunc(accountStatsPattern, stubAccountStatsHandler)
+	router.HandleFunc(accountStatsPattern, withStatsDelay(stubAccountStatsHandler))
 
 	// root URL and /portal/ both redirect to default org (same as real portal)
 	defaultOrgPath := srv.PartsURL(common.OrgEndpoint, "org1")
