@@ -315,3 +315,188 @@ func TestEmailTemplates(t *testing.T) {
 		})
 	}
 }
+
+func assertUTMNotPercentEncoded(t *testing.T, html, expectedSource string) {
+	t.Helper()
+	if strings.Contains(strings.ToLower(html), "%3d") {
+		t.Errorf("rendered HTML percent-encodes '=' as %%3d; UTM parameters are mangled")
+	}
+	if strings.Contains(strings.ToLower(html), "%26") {
+		t.Errorf("rendered HTML percent-encodes '&' as %%26; UTM parameters are mangled")
+	}
+	// template.URL causes html/template to HTML-escape '&' to '&amp;' in href,
+	// which is correct HTML. 'utm_medium=email&' matches '&amp;utm_source=...' too.
+	if !strings.Contains(html, "utm_medium=email&") {
+		t.Errorf("rendered HTML does not contain 'utm_medium=email&'; expected distinct utm_medium and utm_source query parameters")
+	}
+	if !strings.Contains(html, "utm_source="+expectedSource) {
+		t.Errorf("rendered HTML does not contain utm_source=%s", expectedSource)
+	}
+}
+
+func TestEmailTemplatesUTMQueryParamsNotPercentEncoded(t *testing.T) {
+	defaultSources := map[string]string{
+		"welcome":           "welcome",
+		"twofactor":         "2fa",
+		"apikey-expiration": "apikey",
+		"apikey-expired":    "apikey",
+		"org-invitation":    "org",
+		"usage-report":      "report",
+		"form-deactivation": "form",
+	}
+
+	buildData := func(utm string) any {
+		return struct {
+			OrgInvitationContext
+			OrgMemberJoinedContext
+			APIKeyExpirationContext
+			TwoFactorEmailContext
+			UsageReportContext
+			FormDeactivationContext
+			PortalURL   string
+			CurrentYear int
+			CDNURL      string
+			UserName    string
+			UTM         string
+		}{
+			APIKeyExpirationContext: APIKeyExpirationContext{
+				APIKeyContext: APIKeyContext{
+					APIKeyName:         "My API Key",
+					APIKeyPrefix:       db.APIKeyPrefix + "abcd",
+					APIKeySettingsPath: "settings?tab=apikeys",
+					UTM:                utm,
+				},
+				ExpireDays: 7,
+			},
+			OrgInvitationContext: OrgInvitationContext{
+				OrgName:       "My Organization",
+				OrgOwnerName:  "Pat Smith",
+				OrgOwnerEmail: "john.doe@example.com",
+				OrgURL:        "https://portal.privatecaptcha.com/org/5",
+			},
+			OrgMemberJoinedContext: OrgMemberJoinedContext{
+				UserName:         "Pat Smith",
+				MemberName:       "Alex Smith",
+				MemberEmail:      "alex.smith@example.com",
+				OrganizationName: "My Organization",
+			},
+			TwoFactorEmailContext: TwoFactorEmailContext{
+				Code:        "123456",
+				Date:        time.Now().Format("02 Jan 2006 15:04:05 MST"),
+				Browser:     "Firefox",
+				OS:          "Ubuntu",
+				Location:    "EE",
+				ShowDetails: true,
+			},
+			UsageReportContext: UsageReportContext{
+				Period:           "weekly",
+				PeriodDate:       time.Now().Format("02 Jan 2006"),
+				TotalRequests:    100,
+				TotalVerifies:    50,
+				DashboardPath:    "settings?tab=usage",
+				VerificationRate: 50,
+			},
+			FormDeactivationContext: FormDeactivationContext{
+				Forms: []*DeactivatedForm{
+					{Name: "Contact", Link: "https://portal.privatecaptcha.com/org/abc/form/def"},
+				},
+			},
+			UserName:    "John Doe",
+			CDNURL:      "https://cdn.privatecaptcha.com",
+			PortalURL:   "https://portal.privatecaptcha.com",
+			CurrentYear: time.Now().Year(),
+			UTM:         utm,
+		}
+	}
+
+	const providedUTM = "utm_medium=email&utm_source=test"
+
+	for _, tpl := range templates {
+		if tpl == OrgMemberJoinedTemplate {
+			continue
+		}
+
+		t.Run(tpl.Name(), func(t *testing.T) {
+			ctx := t.Context()
+
+			t.Run("providedUTM", func(t *testing.T) {
+				data := buildData(providedUTM)
+				html, err := tpl.RenderHTML(ctx, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tpl.RenderText(ctx, data); err != nil {
+					t.Fatal(err)
+				}
+				assertUTMNotPercentEncoded(t, html, "test")
+			})
+
+			t.Run("defaultUTM", func(t *testing.T) {
+				expectedSource, ok := defaultSources[tpl.Name()]
+				if !ok {
+					t.Fatalf("no default UTM source defined for template %s", tpl.Name())
+				}
+				data := buildData("")
+				html, err := tpl.RenderHTML(ctx, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tpl.RenderText(ctx, data); err != nil {
+					t.Fatal(err)
+				}
+				assertUTMNotPercentEncoded(t, html, expectedSource)
+			})
+		})
+	}
+}
+
+func TestUsageReportTemplateUTMWithCampaignNotPercentEncoded(t *testing.T) {
+	ctx := t.Context()
+	utmWithCampaign := "utm_medium=email&utm_source=report&utm_campaign=weekly_07_dec_2026"
+	data := struct {
+		UsageReportContext
+		PortalURL   string
+		CurrentYear int
+		CDNURL      string
+	}{
+		UsageReportContext: UsageReportContext{
+			Period:           "weekly",
+			PeriodDate:       time.Now().Format("02 Jan 2006"),
+			TotalRequests:    100,
+			TotalVerifies:    50,
+			DashboardPath:    "settings?tab=usage",
+			VerificationRate: 50,
+			UTM:              utmWithCampaign,
+		},
+		PortalURL:   "https://portal.privatecaptcha.com",
+		CurrentYear: time.Now().Year(),
+		CDNURL:      "https://cdn.privatecaptcha.com",
+	}
+
+	html, err := UsageReportTemplate.RenderHTML(ctx, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if strings.Contains(strings.ToLower(html), "%3d") {
+		t.Errorf("rendered HTML percent-encodes '=' as %%3d")
+	}
+	if strings.Contains(strings.ToLower(html), "%26") {
+		t.Errorf("rendered HTML percent-encodes '&' as %%26")
+	}
+	if !strings.Contains(html, "utm_medium=email&") {
+		t.Errorf("rendered HTML does not contain 'utm_medium=email&'")
+	}
+	if !strings.Contains(html, "utm_source=report") {
+		t.Errorf("rendered HTML does not contain 'utm_source=report'")
+	}
+	if !strings.Contains(html, "utm_campaign=weekly_07_dec_2026") {
+		t.Errorf("rendered HTML does not contain 'utm_campaign=weekly_07_dec_2026'")
+	}
+	// The report settings link uses '?tab=notifications&{{$utm}}' which appends UTM
+	// after an existing query parameter. Verify the UTM params are correctly separated
+	// from the static 'tab=notifications' param (literal '&' is preserved by html/template).
+	if !strings.Contains(html, "tab=notifications&utm_medium=email") {
+		t.Errorf("rendered HTML does not contain properly separated settings link UTM parameters")
+	}
+}

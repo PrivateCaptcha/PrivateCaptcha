@@ -64,6 +64,12 @@ var (
 			}
 			return val
 		},
+		"safeURL": func(s any) template.URL {
+			if s == nil {
+				return template.URL("")
+			}
+			return template.URL(fmt.Sprint(s))
+		},
 		"formatReportChange": formatReportChange,
 	}
 )

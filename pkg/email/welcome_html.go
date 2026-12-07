@@ -17,7 +17,7 @@ const (
   <body
     style='background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen-Sans,Ubuntu,Cantarell,"Helvetica Neue",sans-serif'
   >
-    {{ $utm := .UTM | default "utm_medium=email&utm_source=welcome" }}
+    {{ $utm := .UTM | default "utm_medium=email&utm_source=welcome" | safeURL }}
     <table
       align="center"
       width="100%"
