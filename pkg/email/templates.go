@@ -60,12 +60,15 @@ var (
 		},
 		"default": func(def, val any) any {
 			if (val == nil) || (val == "") || (val == 0) || (val == false) {
-				val = def
-			}
-			if s, ok := val.(string); ok {
-				return template.URL(s)
+				return def
 			}
 			return val
+		},
+		"safeURL": func(s any) template.URL {
+			if s == nil {
+				return template.URL("")
+			}
+			return template.URL(fmt.Sprint(s))
 		},
 		"formatReportChange": formatReportChange,
 	}

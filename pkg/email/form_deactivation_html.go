@@ -25,7 +25,7 @@ const (
     <meta name="x-apple-disable-message-reformatting" />
   </head>
   <body style='background-color:#ffffff;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Oxygen-Sans,Ubuntu,Cantarell,"Helvetica Neue",sans-serif'>
-    {{ $utm := .UTM | default "utm_medium=email&utm_source=form" }}
+    {{ $utm := .UTM | default "utm_medium=email&utm_source=form" | safeURL }}
     <table align="center" width="100%" border="0" cellpadding="0" cellspacing="0" role="presentation" style="max-width:37.5em;margin:0 auto;padding:20px 0 48px">
       <tbody>
         <tr style="width:100%">
