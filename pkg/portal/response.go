@@ -1,5 +1,7 @@
 package portal
 
+import "github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
+
 //easyjson:json
 type PropertyStatsPoint struct {
 	Date  int64 `json:"x"`
@@ -10,6 +12,13 @@ type PropertyStatsPoint struct {
 type PropertyStatsResponse struct {
 	Requested []*PropertyStatsPoint `json:"requested"`
 	Verified  []*PropertyStatsPoint `json:"verified"`
+}
+
+//easyjson:json
+type PropertyUserAgentStatsResponse struct {
+	Browsers []common.UserAgentCount `json:"browsers"`
+	OSes     []common.UserAgentCount `json:"oses"`
+	Devices  []common.UserAgentCount `json:"devices"`
 }
 
 type FormStatsPoint = PropertyStatsPoint

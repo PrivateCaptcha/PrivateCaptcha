@@ -34,6 +34,17 @@ type TimePeriodStat struct {
 	VerifiesCount int
 }
 
+type UserAgentCount struct {
+	Name  string `json:"name"`
+	Count uint64 `json:"count"`
+}
+
+type PropertyUserAgentStats struct {
+	Browsers []UserAgentCount `json:"browsers"`
+	OSes     []UserAgentCount `json:"oses"`
+	Devices  []UserAgentCount `json:"devices"`
+}
+
 type OrgPropertyTimePeriodStat struct {
 	PropertyID    int32
 	Timestamp     time.Time

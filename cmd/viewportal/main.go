@@ -9,6 +9,7 @@ import (
 	randv2 "math/rand/v2"
 	"net"
 	"net/http"
+	"net/url"
 	"slices"
 	"sort"
 	"strconv"
@@ -157,14 +158,52 @@ func registerLogoutRoute(router *http.ServeMux, server *portal.Server) {
 	})
 }
 
+func previewWithoutData(r *http.Request) bool {
+	if mode := r.URL.Query().Get("data"); mode != "" {
+		return mode == "no"
+	}
+	// Chart requests are same-origin, so the referring page carries the preview option.
+	page, err := url.Parse(r.Referer())
+	return err == nil && page.Query().Get("data") == "no"
+}
+
+func stubPropertyStatsPeriod(period string) (points, shift int) {
+	switch period {
+	case portal.PeriodEndpointWeek:
+		return 7, 2
+	case portal.PeriodEndpointMonth:
+		return 30, 4
+	case portal.PeriodEndpointYear:
+		return 12, 6
+	default:
+		return 24, 0
+	}
+}
+
 func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
+	if previewWithoutData(r) {
+		common.SendJSONResponse(r.Context(), w, &portal.PropertyStatsResponse{
+			Requested: []*portal.PropertyStatsPoint{},
+			Verified:  []*portal.PropertyStatsPoint{},
+		})
+		return
+	}
 	now := time.Now().UTC()
-	requested := make([]*portal.PropertyStatsPoint, 0, 24)
-	for i := 23; i >= 0; i-- {
-		t := now.Add(-time.Duration(i) * time.Hour)
+	period := r.PathValue(common.ParamPeriod)
+	points, shift := stubPropertyStatsPeriod(period)
+	timestamp := func(i int) time.Time { return now.Add(-time.Duration(i) * time.Hour) }
+	switch period {
+	case portal.PeriodEndpointWeek, portal.PeriodEndpointMonth:
+		timestamp = func(i int) time.Time { return now.AddDate(0, 0, -i) }
+	case portal.PeriodEndpointYear:
+		now = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+		timestamp = func(i int) time.Time { return now.AddDate(0, -i, 0) }
+	}
+	requested := make([]*portal.PropertyStatsPoint, 0, points)
+	for i := points - 1; i >= 0; i-- {
 		requested = append(requested, &portal.PropertyStatsPoint{
-			Date:  t.Unix(),
-			Value: (24 - i) * 5,
+			Date:  timestamp(i).Unix(),
+			Value: (points - i) * 5 * (1 + shift),
 		})
 	}
 
@@ -179,6 +218,41 @@ func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
 	common.SendJSONResponse(r.Context(), w, &portal.PropertyStatsResponse{
 		Requested: requested,
 		Verified:  verified,
+	})
+}
+
+func stubPropertyUserAgentStatsHandler(w http.ResponseWriter, r *http.Request) {
+	if previewWithoutData(r) {
+		common.SendJSONResponse(r.Context(), w, &portal.PropertyUserAgentStatsResponse{
+			Browsers: []common.UserAgentCount{},
+			OSes:     []common.UserAgentCount{},
+			Devices:  []common.UserAgentCount{},
+		})
+		return
+	}
+	points, shift := stubPropertyStatsPeriod(r.PathValue(common.ParamPeriod))
+	total := uint64(points * (points + 1) / 2 * 5 * (1 + shift))
+	offset := uint64(shift)
+	breakdown := func(names []string, shares []uint64) []common.UserAgentCount {
+		entries := make([]common.UserAgentCount, 0, len(names))
+		remaining := total
+		for i, name := range names {
+			count := total * shares[i] / 100
+			if i == len(names)-1 {
+				count = remaining
+			}
+			entries = append(entries, common.UserAgentCount{
+				Name:  name,
+				Count: count,
+			})
+			remaining -= count
+		}
+		return entries
+	}
+	common.SendJSONResponse(r.Context(), w, &portal.PropertyUserAgentStatsResponse{
+		Browsers: breakdown([]string{"Chrome", "Safari", "Firefox", "Edge", "Opera", "Other"}, []uint64{45 - offset, 20 + offset, 12, 10, 5, 8}),
+		OSes:     breakdown([]string{"Windows", "iOS", "Android", "macOS", "Linux", "Other"}, []uint64{34 + offset, 29 - offset, 18, 11, 6, 2}),
+		Devices:  breakdown([]string{"Desktop", "Mobile", "Tablet", "Unknown"}, []uint64{53 - offset, 38 + offset, 7, 2}),
 	})
 }
 
@@ -242,6 +316,14 @@ func stubFormStatsHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func stubRuleStatsHandler(w http.ResponseWriter, r *http.Request) {
+	if previewWithoutData(r) {
+		common.SendJSONResponse(r.Context(), w, &portal.PropertyRuleStatsResponse{
+			Usage:  []*portal.PropertyRuleStatsPoint{},
+			Series: []*portal.AccountStatsSeries{},
+			Data:   []*portal.AccountStatsPoint{},
+		})
+		return
+	}
 	now := time.Now().UTC().Truncate(24 * time.Hour)
 	names := []string{"Outdated browsers", "Known bots", "Country filter", "Custom header", "Missing user agent", "Other"}
 	series := make([]*portal.AccountStatsSeries, 0, len(names))
@@ -382,6 +464,11 @@ func main() {
 		common.PropertyEndpoint, common.ParamProperty,
 		common.StatsEndpoint, common.ParamPeriod)
 	router.HandleFunc(statsPattern, stubPropertyStatsHandler)
+	userAgentStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
+		common.OrgEndpoint, common.ParamOrg,
+		common.PropertyEndpoint, common.ParamProperty,
+		common.UserAgentStatsEndpoint, common.ParamPeriod)
+	router.HandleFunc(userAgentStatsPattern, stubPropertyUserAgentStatsHandler)
 
 	formStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
 		common.OrgEndpoint, common.ParamOrg,

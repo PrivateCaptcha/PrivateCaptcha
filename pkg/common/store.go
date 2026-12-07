@@ -72,6 +72,9 @@ type TimeSeriesStore interface {
 	RetrieveMonthlyFormsReportStats(ctx context.Context, userID int32, from, mid, to time.Time) (*UserFormsReportStats, error)
 	RetrieveOrgStatsByPeriod(ctx context.Context, orgID int32, period TimePeriod, topPropertiesLimit int) (*OrgTimePeriodStats, error)
 	RetrievePropertyStatsByPeriod(ctx context.Context, orgID, propertyID int32, period TimePeriod) ([]*TimePeriodStat, error)
+	// GetCachedPropertyStatsByPeriod reports a cache hit even when the cached series is empty.
+	GetCachedPropertyStatsByPeriod(ctx context.Context, orgID, propertyID int32, period TimePeriod) ([]*TimePeriodStat, bool)
+	RetrievePropertyUserAgentStats(ctx context.Context, orgID, propertyID int32, period TimePeriod) (*PropertyUserAgentStats, error)
 	RetrieveFormStatsByPeriod(ctx context.Context, orgID, formID int32, period TimePeriod) ([]*FormSubmitStat, error)
 	RetrieveFailingForms(ctx context.Context, threshold, limit int) ([]*FailingFormCandidate, error)
 	// RetrievePropertyRuleStatsByPeriod reads daily stats from a UTC day boundary.

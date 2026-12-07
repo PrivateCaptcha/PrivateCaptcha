@@ -800,6 +800,16 @@ func TestRenderHTML(t *testing.T) {
 			enterprise: enterpriseOnly,
 		},
 		{
+			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "1", common.TabEndpoint, common.ReportsEndpoint},
+			template: propertyDashboardReportsTemplate,
+			model: &propertyDashboardRenderContext{
+				Property: stubProperty("Foo", "123"),
+				Org:      stubOrg("123"),
+			},
+			selector: `[x-data="chartComponent()"] section[data-stats-url="/org/123/property/1/useragentstats"] h3`,
+			matches:  []string{"Top browsers", "Top operating systems", "Top devices"},
+		},
+		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.IntegrationsEndpoint, "snippet-controls"},
 			template: propertyDashboardIntegrationsTemplate,
 			model:    integrationModel,
