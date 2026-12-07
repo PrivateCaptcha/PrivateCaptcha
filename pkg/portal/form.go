@@ -660,7 +660,7 @@ func (s *Server) getOrgFormSettings(w http.ResponseWriter, r *http.Request) (*fo
 		return nil, nil, err
 	}
 
-	if user.ID == form.CreatorID.Int32 {
+	if (user.ID == form.CreatorID.Int32) || (user.ID == form.OrgOwnerID.Int32) {
 		if orgs, err := s.Store.Impl().RetrieveUserOrganizations(ctx, user.ID); err == nil {
 			renderCtx.Orgs = orgsToUserOrgs(orgs, s.IDHasher)
 			for _, org := range orgs {

@@ -1086,6 +1086,120 @@ func TestMoveFormCannotMove(t *testing.T) {
 	}
 }
 
+func TestGetOrgFormSettings(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	owner, org1, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"_owner", testPlan)
+	if err != nil {
+		t.Fatalf("Failed to create owner account: %v", err)
+	}
+
+	// owner also owns a second org so there is a valid move target
+	org2, _, err := store.Impl().CreateNewOrganization(ctx, t.Name()+"-another-org", owner.ID)
+	if err != nil {
+		t.Fatalf("Failed to create extra org: %v", err)
+	}
+
+	// a member (distinct from the org owner) creates the form within the owner's org,
+	// so form.CreatorID == member.ID and form.OrgOwnerID == owner.ID
+	member, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"_member", testPlan)
+	if err != nil {
+		t.Fatalf("Failed to create member account: %v", err)
+	}
+	if _, err := store.Impl().InviteUserToOrg(ctx, owner, org1, member); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().JoinOrg(ctx, org1.ID, member); err != nil {
+		t.Fatal(err)
+	}
+
+	form, _, _, err := server.Store.Impl().CreateNewForm(ctx,
+		db_tests.CreateNewPropertyParams(member.ID, "get-org-form-settings.example.com"),
+		db_tests.CreateNewFormParams(member.ID, "https://hooks.example.com/submit/get-org-form-settings"),
+		org1)
+	if err != nil {
+		t.Fatalf("Failed to create form: %v", err)
+	}
+
+	if form.CreatorID.Int32 != member.ID {
+		t.Fatalf("expected form.CreatorID to be member (%d), got %d", member.ID, form.CreatorID.Int32)
+	}
+	if form.OrgOwnerID.Int32 != owner.ID {
+		t.Fatalf("expected form.OrgOwnerID to be owner (%d), got %d", owner.ID, form.OrgOwnerID.Int32)
+	}
+
+	srv := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(srv)
+
+	t.Run("OrgOwnerNonCreator", func(t *testing.T) {
+		cookie, err := portal_tests.AuthenticateSuite(ctx, owner.Email, srv, server.XSRF, server.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest("GET", fmt.Sprintf("/org/%s/form/%s/tab/settings", server.IDHasher.Encrypt(int(org1.ID)), server.IDHasher.Encrypt(int(form.ID))), nil)
+		req.AddCookie(cookie)
+		req.SetPathValue(common.ParamOrg, server.IDHasher.Encrypt(int(org1.ID)))
+		req.SetPathValue(common.ParamForm, server.IDHasher.Encrypt(int(form.ID)))
+
+		w := httptest.NewRecorder()
+		renderCtx, auditEvent, err := server.getOrgFormSettings(w, req)
+		if err != nil {
+			t.Fatalf("Expected no error, got: %v", err)
+		}
+		if renderCtx == nil {
+			t.Fatal("Expected render context to be populated, got nil")
+		}
+		if renderCtx.Tab != formSettingsTabIndex {
+			t.Errorf("Expected tab to be %d, got %d", formSettingsTabIndex, renderCtx.Tab)
+		}
+		if !renderCtx.CanMove {
+			t.Error("Expected org owner (non-creator) to be able to move the form, got CanMove=false")
+		}
+		if len(renderCtx.Orgs) == 0 {
+			t.Error("Expected org owner (non-creator) to see move target orgs, got empty Orgs")
+		}
+		if auditEvent == nil {
+			t.Error("Expected audit event to be populated")
+		}
+	})
+
+	t.Run("Creator", func(t *testing.T) {
+		cookie, err := portal_tests.AuthenticateSuite(ctx, member.Email, srv, server.XSRF, server.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest("GET", fmt.Sprintf("/org/%s/form/%s/tab/settings", server.IDHasher.Encrypt(int(org1.ID)), server.IDHasher.Encrypt(int(form.ID))), nil)
+		req.AddCookie(cookie)
+		req.SetPathValue(common.ParamOrg, server.IDHasher.Encrypt(int(org1.ID)))
+		req.SetPathValue(common.ParamForm, server.IDHasher.Encrypt(int(form.ID)))
+
+		w := httptest.NewRecorder()
+		renderCtx, _, err := server.getOrgFormSettings(w, req)
+		if err != nil {
+			t.Fatalf("Expected no error, got: %v", err)
+		}
+		if renderCtx == nil {
+			t.Fatal("Expected render context to be populated, got nil")
+		}
+		if !renderCtx.CanMove {
+			t.Error("Expected form creator to be able to move the form, got CanMove=false")
+		}
+		if len(renderCtx.Orgs) == 0 {
+			t.Error("Expected form creator to see move target orgs, got empty Orgs")
+		}
+	})
+
+	// sanity-check the unused org was created and is distinct from the form's org
+	if org2.ID == org1.ID {
+		t.Fatalf("expected distinct orgs, both are %d", org1.ID)
+	}
+}
+
 func TestDeleteForm(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")

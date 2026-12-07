@@ -768,6 +768,78 @@ func TestRenderHTML(t *testing.T) {
 			matches:  []string{},
 		},
 		{
+			path:     []string{common.OrgEndpoint, "123", common.FormEndpoint, "456", common.TabEndpoint, common.SettingsEndpoint},
+			template: formDashboardSettingsTemplate,
+			model: &formSettingsRenderContext{
+				formDashboardRenderContext: formDashboardRenderContext{
+					CsrfRenderContext: stubToken(),
+					Form:              stubForm("Contact", "123"),
+					Org:               stubOrg("123"),
+					CanEdit:           true,
+				},
+				Orgs:    []*UserOrg{stubOrg("456")},
+				CanMove: true,
+			},
+			selector:   `button.pc-internal-form-button-secondary:contains("Move")`,
+			matches:    []string{"Move"},
+			enterprise: enterpriseOnly,
+		},
+		{
+			path:     []string{common.OrgEndpoint, "123", common.FormEndpoint, "456", common.TabEndpoint, common.SettingsEndpoint},
+			template: formDashboardSettingsTemplate,
+			model: &formSettingsRenderContext{
+				formDashboardRenderContext: formDashboardRenderContext{
+					CsrfRenderContext: stubToken(),
+					Form:              stubForm("Contact", "123"),
+					Org:               stubOrg("123"),
+					CanEdit:           true,
+				},
+				Orgs:    []*UserOrg{},
+				CanMove: false,
+			},
+			selector:   `button.pc-internal-form-button-disabled:contains("Move")`,
+			matches:    []string{"Move"},
+			enterprise: enterpriseOnly,
+		},
+		{
+			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.TabEndpoint, common.SettingsEndpoint},
+			template: propertyDashboardSettingsTemplate,
+			model: func() *propertySettingsRenderContext {
+				ctx := newPropertySettingsRenderContext(&propertyDashboardRenderContext{
+					CsrfRenderContext:    stubToken(),
+					CaptchaRenderContext: CaptchaRenderContext{},
+					Property:             stubProperty("Foo", "123"),
+					Org:                  stubOrg("123"),
+					CanEdit:              true,
+				})
+				ctx.Orgs = []*UserOrg{stubOrg("456")}
+				ctx.CanMove = true
+				return ctx
+			}(),
+			selector:   `button.pc-internal-form-button-secondary:contains("Move")`,
+			matches:    []string{"Move"},
+			enterprise: enterpriseOnly,
+		},
+		{
+			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.TabEndpoint, common.SettingsEndpoint},
+			template: propertyDashboardSettingsTemplate,
+			model: func() *propertySettingsRenderContext {
+				ctx := newPropertySettingsRenderContext(&propertyDashboardRenderContext{
+					CsrfRenderContext:    stubToken(),
+					CaptchaRenderContext: CaptchaRenderContext{},
+					Property:             stubProperty("Foo", "123"),
+					Org:                  stubOrg("123"),
+					CanEdit:              true,
+				})
+				ctx.Orgs = []*UserOrg{}
+				ctx.CanMove = false
+				return ctx
+			}(),
+			selector:   `button.pc-internal-form-button-disabled:contains("Move")`,
+			matches:    []string{"Move"},
+			enterprise: enterpriseOnly,
+		},
+		{
 			path:     []string{common.OrgEndpoint, "123", common.FormEndpoint, "1", common.TabEndpoint, common.ReportsEndpoint},
 			template: formDashboardReportsTemplate,
 			model: &formDashboardRenderContext{
