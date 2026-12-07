@@ -754,23 +754,6 @@ func (s *Server) postAPIKeySettings(w http.ResponseWriter, r *http.Request) (*Vi
 		return &ViewModel{Model: renderCtx, View: settingsAPIKeysContentTemplate, IsNew: false}, nil
 	}
 
-	apiKeyRequestsPerSecond := 1.0
-	var minAPIKeyRequestsBurst int32 = 5
-	if user.SubscriptionID.Valid {
-		minAPIKeyRequestsBurst = 20
-		if subscription, err := s.Store.Impl().RetrieveSubscription(ctx, user.SubscriptionID.Int32, false /*skip cache*/); err == nil {
-			if plan, err := s.PlanService.FindPlan(subscription.ExternalProductID, subscription.ExternalPriceID, s.Stage,
-				db.IsInternalSubscription(subscription.Source)); err == nil {
-				isTrialing := s.PlanService.IsSubscriptionTrialing(subscription.Status)
-				if scope == dbgen.ApiKeyScopePuzzle {
-					apiKeyRequestsPerSecond = plan.APIRequestsPerSecond(isTrialing)
-				} else {
-					apiKeyRequestsPerSecond = max(1.0, math.Ceil(math.Log(plan.APIRequestsPerSecond(isTrialing))))
-				}
-			}
-		}
-	}
-
 	pgOrgID := db.InvalidInt
 	var orgName string
 	orgIDStr := strings.TrimSpace(r.FormValue(common.ParamOrg))
@@ -793,14 +776,14 @@ func (s *Server) postAPIKeySettings(w http.ResponseWriter, r *http.Request) (*Vi
 	}
 
 	// current logic is that initial values will be set per plan and adjusted manually in DB if requested by customer
-	burst := max(minAPIKeyRequestsBurst, int32(apiKeyRequestsPerSecond*5))
+	rate, burst := s.apiKeyRateLimits(ctx, user, scope)
 	days := apiKeyDaysFromParam(ctx, r.FormValue(common.ParamDays))
 	tnow := time.Now().UTC()
 	period := time.Duration(days) * 24 * time.Hour
 	params := &dbgen.CreateAPIKeyParams{
 		Name:              formName,
 		ExpiresAt:         db.Timestampz(tnow.Add(period)),
-		RequestsPerSecond: apiKeyRequestsPerSecond,
+		RequestsPerSecond: rate,
 		RequestsBurst:     burst,
 		Period:            period,
 		Scope:             scope,
@@ -824,6 +807,24 @@ func (s *Server) postAPIKeySettings(w http.ResponseWriter, r *http.Request) (*Vi
 	}
 
 	return &ViewModel{Model: renderCtx, View: settingsAPIKeysContentTemplate, AuditEvents: singleAuditEvents(auditEvent), IsNew: false}, nil
+}
+
+func (s *Server) apiKeyRateLimits(ctx context.Context, user *dbgen.User, scope dbgen.ApiKeyScope) (float64, int32) {
+	rate := 1.0
+	var minBurst int32 = 5
+	if user.SubscriptionID.Valid {
+		minBurst = 20
+		if subscription, err := s.Store.Impl().RetrieveSubscription(ctx, user.SubscriptionID.Int32, false /*skip cache*/); err == nil {
+			if plan, err := s.PlanService.FindPlan(subscription.ExternalProductID, subscription.ExternalPriceID, s.Stage,
+				db.IsInternalSubscription(subscription.Source)); err == nil {
+				rate = plan.APIRequestsPerSecond(s.PlanService.IsSubscriptionTrialing(subscription.Status))
+				if scope != dbgen.ApiKeyScopePuzzle {
+					rate = max(1.0, math.Ceil(math.Log(rate)))
+				}
+			}
+		}
+	}
+	return rate, max(minBurst, int32(rate*5))
 }
 
 func (s *Server) createAPIKeyExpiryNotifications(ctx context.Context, key *dbgen.APIKey, userKey *userAPIKey) error {

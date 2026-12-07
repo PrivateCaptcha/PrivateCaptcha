@@ -217,6 +217,13 @@ func TestRenderHTML(t *testing.T) {
 	missingBudget := ""
 	enterpriseOnly := new(bool)
 	*enterpriseOnly = true
+	communityOnly := new(bool)
+	onboardingModel := &orgDashboardRenderContext{
+		portalBaseRenderContext: portalBaseRenderContext{
+			CurrentOrg:     stubOrgEx("123", dbgen.AccessLevelOwner),
+			ShowOnboarding: true,
+		},
+	}
 	hostileOrg := stubOrg("123")
 	hostileOrg.Name = "'-alert(1)-'"
 	previewOrg := stubOrg("123")
@@ -410,6 +417,22 @@ func TestRenderHTML(t *testing.T) {
 			},
 			selector: "p.property-name",
 			matches:  []string{"1", "2"},
+		},
+		{
+			path:       []string{common.OrgEndpoint, "123", "onboarding"},
+			template:   portalTemplate,
+			model:      onboardingModel,
+			selector:   `[aria-labelledby="onboarding-modal-title"] a[href="/org/123/property/new?onboarding=true"]`,
+			matches:    []string{"Protect a website"},
+			enterprise: enterpriseOnly,
+		},
+		{
+			path:       []string{common.OrgEndpoint, "123", "onboarding"},
+			template:   portalTemplate,
+			model:      onboardingModel,
+			selector:   `[aria-labelledby="onboarding-modal-title"]`,
+			matches:    []string{},
+			enterprise: communityOnly,
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", "property-order"},
@@ -984,6 +1007,19 @@ func TestRenderHTML(t *testing.T) {
 		},
 		// same as above, but server setup wizard step
 		{
+			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.ClientSetupEndpoint, "onboarding"},
+			template: propertyWizardClientSetupTemplate,
+			model: &propertyIntegrationsRenderContext{
+				propertyDashboardRenderContext: propertyDashboardRenderContext{
+					Property: stubProperty("Foo", "123"),
+				},
+				Sitekey:         "qwerty",
+				OnboardingToken: "stub-onboarding-token",
+			},
+			selector: `a[hx-post$="/serversetup"][hx-vals='{"onboarding":"stub-onboarding-token"}'] .pc-wizard-step-label-upcoming, button[hx-post$="/serversetup"][hx-vals='{"onboarding":"stub-onboarding-token"}']`,
+			matches:  []string{"Server integration", "Next"},
+		},
+		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.ServerSetupEndpoint},
 			template: propertyWizardServerSetupTemplate,
 			model: &propertyIntegrationsRenderContext{
@@ -995,6 +1031,20 @@ func TestRenderHTML(t *testing.T) {
 				},
 				Sitekey: "qwerty",
 			},
+			selector: `a[target="_blank"][href$="?tab=apikeys"]`,
+			matches:  []string{"Create an API key"},
+		},
+		{
+			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.ServerSetupEndpoint, "onboarding"},
+			template: propertyWizardServerSetupTemplate,
+			model: &propertyIntegrationsRenderContext{
+				propertyDashboardRenderContext: propertyDashboardRenderContext{
+					Property: stubProperty("Foo", "123"),
+				},
+				APIKeySecret: "stub-api-key",
+			},
+			selector: `[hx-history="false"] code, [hx-history="false"] button[aria-label="Copy API key"]`,
+			matches:  []string{"stub-api-key", ""},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.EditEndpoint},

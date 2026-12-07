@@ -30,7 +30,8 @@
         </li>
         <li class="pc-wizard-step">
             <a href="#" class="group flex items-center"
-                hx-get="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.ServerSetupEndpoint }}"
+                {{ if .Params.OnboardingToken }}hx-vals='{"{{ .Const.Onboarding }}":"{{ .Params.OnboardingToken }}"}'{{ end }}
+                {{ if .Params.OnboardingToken }}hx-post{{ else }}hx-get{{ end }}="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.ServerSetupEndpoint }}"
                 hx-target="#property-wizard"
                 hx-swap="innerHTML">
                 <span class="pc-wizard-step-body">
@@ -111,7 +112,8 @@
         <button
             type="button"
             class="pc-internal-form-button pc-internal-form-button-primary"
-            hx-get="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.ServerSetupEndpoint }}"
+            {{ if .Params.OnboardingToken }}hx-vals='{"{{ .Const.Onboarding }}":"{{ .Params.OnboardingToken }}"}'{{ end }}
+            {{ if .Params.OnboardingToken }}hx-post{{ else }}hx-get{{ end }}="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.ServerSetupEndpoint }}"
             hx-target="#property-wizard"
             hx-swap="innerHTML">
             <svg id="spinner" class="htmx-indicator -ml-1 mr-3 h-5 w-5 animate-spin text-white" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">

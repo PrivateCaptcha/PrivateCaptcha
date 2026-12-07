@@ -251,7 +251,7 @@
                                     </div>
                                     <div class="min-w-0 flex-1">
                                         <div class="text-sm font-medium text-pc-grey-950">
-                                            <a href="{{ partsURL $.Const.OrgEndpoint .Params.CurrentOrg.ID .Const.PropertyEndpoint .Const.NewEndpoint }}" class="group-hover:text-pc-green-hover">
+                                            <a href="{{ partsURL $.Const.OrgEndpoint .Params.CurrentOrg.ID .Const.PropertyEndpoint .Const.NewEndpoint }}?{{ .Const.Onboarding }}=true" class="group-hover:text-pc-green-hover">
                                                 <span aria-hidden="true" class="absolute inset-0"></span>
                                                 Protect a website
                                             </a>
