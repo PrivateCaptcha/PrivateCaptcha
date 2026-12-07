@@ -668,8 +668,8 @@ func TestOnboardingWizardAPIKey(t *testing.T) {
 				t.Fatalf("created %d keys, want 1", len(keys))
 			}
 			key := keys[0]
-			if key.Name != "Auto-created API key" || key.Scope != dbgen.ApiKeyScopePuzzle || key.OrgID != db.Int(org.ID) {
-				t.Fatal("created key does not have the expected name and scope")
+			if key.Name != "Quickstart API key" || key.Scope != dbgen.ApiKeyScopePuzzle || key.OrgID != db.Int(org.ID) {
+				t.Fatalf("unexpected key metadata: name=%q, scope=%q, org=%v", key.Name, key.Scope, key.OrgID)
 			}
 			if !key.ExpiresAt.Valid || key.Period != 365*24*time.Hour || time.Until(key.ExpiresAt.Time) < 364*24*time.Hour {
 				t.Fatal("created key does not expire in one year")
