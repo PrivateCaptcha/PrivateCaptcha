@@ -1248,6 +1248,132 @@ func (ts *TimeSeriesDB) RetrievePropertyStatsByPeriod(ctx context.Context, orgID
 	return results, nil
 }
 
+func propertyUserAgentStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
+	day := now.UTC().Truncate(24 * time.Hour)
+	switch period {
+	case common.TimePeriodToday:
+		return day.AddDate(0, 0, -1), nil
+	case common.TimePeriodWeek:
+		return day.AddDate(0, 0, -7), nil
+	case common.TimePeriodMonth:
+		return day.AddDate(0, -1, 0), nil
+	case common.TimePeriodYear:
+		return day.AddDate(-1, 0, 0), nil
+	default:
+		return time.Time{}, ErrUnsupportedPeriod
+	}
+}
+
+func topUserAgents(counts map[string]uint64) []common.UserAgentCount {
+	const limit = 5
+	groups := make([]common.UserAgentCount, 0, len(counts))
+	for name, count := range counts {
+		groups = append(groups, common.UserAgentCount{
+			Name:  name,
+			Count: count,
+		})
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].Count != groups[j].Count {
+			return groups[i].Count > groups[j].Count
+		}
+		return groups[i].Name < groups[j].Name
+	})
+	if len(groups) > limit {
+		other := common.UserAgentCount{Name: "Other"}
+		for _, group := range groups[limit:] {
+			other.Count += group.Count
+		}
+		groups = append(groups[:limit], other)
+	}
+	return groups
+}
+
+func (ts *TimeSeriesDB) RetrievePropertyUserAgentStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) (*common.PropertyUserAgentStats, error) {
+	if !ts.IsAvailable() {
+		return nil, ErrMaintenance
+	}
+	from, err := propertyUserAgentStatsStart(time.Now(), period)
+	if err != nil {
+		return nil, err
+	}
+	cacheKey := CacheKey{
+		Prefix:   propertyUserAgentStatsCacheKeyPrefix,
+		IntValue: propertyID,
+		StrValue: fmt.Sprintf("%d/%s", orgID, puzzleStatsDate(from)),
+	}
+	if stats, err := FetchCachedOne[common.PropertyUserAgentStats](ctx, ts.Cache, cacheKey); err == nil {
+		return stats, nil
+	}
+
+	// Monthly aggregates have no property ID. Use daily data for history, preferring recent
+	// outcomes on dates where both sources exist during finalization.
+	query := fmt.Sprintf(`WITH sources AS
+(
+    SELECT expires_on, browser, os, device, sum(issued_puzzles) AS requests, 0 AS recent
+    FROM %s
+    WHERE expires_on >= {from:Date} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
+    GROUP BY expires_on, browser, os, device
+    HAVING requests > 0
+
+    UNION ALL
+
+    SELECT expires_on, browser, os, device, count() AS requests, 1 AS recent
+    FROM
+    (
+        SELECT expires_on, puzzle_id, maxMerge(browser) AS browser, maxMerge(os) AS os, maxMerge(device) AS device
+        FROM %s
+        WHERE expires_on >= {from:Date} AND property_id = {property_id:UInt32}
+        GROUP BY expires_on, puzzle_id
+        HAVING maxMerge(issued) = 1 AND argMaxMerge(org_id) = {org_id:UInt32}
+    )
+    GROUP BY expires_on, browser, os, device
+)
+SELECT dimension, if(empty(ua.2), 'Unknown', ua.2) AS name, sum(requests) AS requests_count
+FROM
+(
+    SELECT browser, os, device, requests, recent, max(recent) OVER (PARTITION BY expires_on) AS preferred
+    FROM sources
+)
+ARRAY JOIN [('browser', toString(browser)), ('os', toString(os)), ('device', toString(device))] AS ua
+WHERE recent = preferred
+GROUP BY ua.1 AS dimension, name`, PuzzleStatsUserAgentDailyTable, PuzzleStatsOutcomesTable)
+	rows, err := ts.Clickhouse.QueryContext(ctx, query,
+		clickhouse.Named("org_id", uint32(orgID)),
+		clickhouse.Named("property_id", uint32(propertyID)),
+		clickhouse.Named("from", puzzleStatsDate(from)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	counts := map[string]map[string]uint64{
+		"browser": {},
+		"os":      {},
+		"device":  {},
+	}
+	for rows.Next() {
+		var dimension, name string
+		var count uint64
+		if err := rows.Scan(&dimension, &name, &count); err != nil {
+			return nil, err
+		}
+		counts[dimension][name] = count
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	stats := &common.PropertyUserAgentStats{
+		Browsers: topUserAgents(counts["browser"]),
+		OSes:     topUserAgents(counts["os"]),
+		Devices:  topUserAgents(counts["device"]),
+	}
+	const cacheTTL = 5 * time.Minute
+	_ = ts.Cache.SetEx(ctx, cacheKey, stats, cacheTTL, statsRefresh)
+	return stats, nil
+}
+
 func (ts *TimeSeriesDB) RetrieveFormStatsByPeriod(ctx context.Context, orgID, formID int32, period common.TimePeriod) ([]*common.FormSubmitStat, error) {
 	if !ts.IsAvailable() {
 		return nil, ErrMaintenance
@@ -1689,6 +1815,37 @@ func (m *MemoryTimeSeries) WriteVerifyLogBatch(ctx context.Context, records []*c
 	defer m.mu.Unlock()
 	m.verifyLogs = append(m.verifyLogs, records...)
 	return nil
+}
+
+func (m *MemoryTimeSeries) RetrievePropertyUserAgentStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) (*common.PropertyUserAgentStats, error) {
+	from, err := propertyUserAgentStatsStart(time.Now(), period)
+	if err != nil {
+		return nil, err
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	seen := make(map[uint64]bool)
+	browsers, oses, devices := make(map[string]uint64), make(map[string]uint64), make(map[string]uint64)
+	for _, record := range m.accessLogs {
+		if record.OrgID != orgID || record.PropertyID != propertyID || record.PuzzleID == 0 || record.ExpiresAt.Before(from) || seen[record.PuzzleID] {
+			continue
+		}
+		seen[record.PuzzleID] = true
+		name := func(value string) string {
+			if value == "" {
+				return "Unknown"
+			}
+			return value
+		}
+		browsers[name(record.Browser)]++
+		oses[name(record.OS)]++
+		devices[name(record.Device)]++
+	}
+	return &common.PropertyUserAgentStats{
+		Browsers: topUserAgents(browsers),
+		OSes:     topUserAgents(oses),
+		Devices:  topUserAgents(devices),
+	}, nil
 }
 
 func (m *MemoryTimeSeries) WriteFormSubmitBatch(ctx context.Context, records []*common.FormSubmitRecord) error {

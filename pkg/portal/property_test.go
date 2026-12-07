@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -803,9 +804,16 @@ func TestGetPropertyStats(t *testing.T) {
 				t.Fatalf("Unexpected status code %v for period %s", resp.StatusCode, p.endpoint)
 			}
 
-			var stats PropertyStatsResponse
+			var stats struct {
+				Requested []*PropertyStatsPoint
+				Verified  []*PropertyStatsPoint
+				UserAgent json.RawMessage
+			}
 			if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
 				t.Fatalf("Failed to decode response for period %s: %v", p.endpoint, err)
+			}
+			if len(stats.UserAgent) != 0 {
+				t.Fatal("main chart response must not include the user agent breakdown")
 			}
 
 			// All periods should have data since records are recent and included in all periods
@@ -975,6 +983,112 @@ func TestPropertyRuleCountsByID(t *testing.T) {
 		checkRuleCount(common.TimePeriodWeek, 0)
 		checkRuleCount(common.TimePeriodMonth, 0)
 	})
+}
+
+func TestGetPropertyUserAgentStats(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	ctx := t.Context()
+	ts, ok := timeSeries.(*db.TimeSeriesDB)
+	if !ok {
+		t.Skip("requires ClickHouse")
+	}
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	property, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(user.ID, "example.com"), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(mux)
+	cookie, err := portal_tests.AuthenticateSuite(ctx, user.Email, mux, server.XSRF, server.Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	expiresAt := now.Add(12 * time.Hour)
+	insertDaily := func(date time.Time, orgID, propertyID int32, browser, os, device string, major, count int) {
+		t.Helper()
+		if _, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_stats_user_agent_daily
+			(expires_on, user_id, org_id, property_id, browser, os, device, browser_major, issued_puzzles)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, date.Format(time.DateOnly), user.ID, orgID, propertyID, browser, os, device, major, count); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i, browser := range []string{"Chrome", "Firefox", "Safari", "Edge", "Opera", "Vivaldi", "Brave", "Chromium"} {
+		insertDaily(now.AddDate(0, 0, -3), org.ID, property.ID, browser, "Linux", "Desktop", 1, 8-i)
+	}
+	insertDaily(now.AddDate(0, 0, -3), org.ID, property.ID, "Chrome", "Android", "Mobile", 2, 1)
+	insertDaily(now.AddDate(0, 0, -3), org.ID, property.ID+1, "Unrelated", "Linux", "Desktop", 1, 99)
+	insertDaily(now.AddDate(0, 0, -3), org.ID+1, property.ID, "Old org", "Linux", "Desktop", 1, 99)
+	insertDaily(now.AddDate(0, 0, -14), org.ID, property.ID, "Safari", "iOS", "Mobile", 1, 10)
+	insertDaily(now.AddDate(0, 0, -90), org.ID, property.ID, "Firefox", "Linux", "Desktop", 1, 20)
+	// An in-progress finalization can leave data in both the daily and recent tables.
+	insertDaily(expiresAt, org.ID, property.ID, "Chrome", "Android", "Mobile", 2, 1)
+	if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
+		UserID:     user.ID,
+		OrgID:      org.ID,
+		PropertyID: property.ID,
+		PuzzleID:   uint64(property.ID),
+		Timestamp:  now,
+		ExpiresAt:  expiresAt,
+		Browser:    "Chrome",
+		OS:         "Android",
+		Device:     "Mobile",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	type bucket struct {
+		Name  string
+		Count uint64
+	}
+	for _, tc := range []struct {
+		period                  string
+		browsers, oses, devices []bucket
+	}{
+		{"24h", []bucket{{"Chrome", 1}}, []bucket{{"Android", 1}}, []bucket{{"Mobile", 1}}},
+		{"7d", []bucket{{"Chrome", 10}, {"Firefox", 7}, {"Safari", 6}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+			[]bucket{{"Linux", 36}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Mobile", 2}}},
+		{"30d", []bucket{{"Safari", 16}, {"Chrome", 10}, {"Firefox", 7}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+			[]bucket{{"Linux", 36}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Mobile", 12}}},
+		{"1y", []bucket{{"Firefox", 27}, {"Safari", 16}, {"Chrome", 10}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+			[]bucket{{"Linux", 56}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 56}, {"Mobile", 12}}},
+	} {
+		fetch := func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/useragentstats/%s",
+				server.IDHasher.Encrypt(int(org.ID)), server.IDHasher.Encrypt(int(property.ID)), tc.period), nil)
+			req.AddCookie(cookie)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			if w.Code != http.StatusOK {
+				t.Fatalf("got status %d, want 200", w.Code)
+			}
+			var stats struct {
+				Browsers, OSes, Devices []bucket
+				Requested, Verified     json.RawMessage
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
+				t.Fatal(err)
+			}
+			if len(stats.Requested) != 0 || len(stats.Verified) != 0 {
+				t.Error("breakdown response must not include the main chart data")
+			}
+			if !slices.Equal(stats.Browsers, tc.browsers) || !slices.Equal(stats.OSes, tc.oses) || !slices.Equal(stats.Devices, tc.devices) {
+				t.Errorf("unexpected breakdown: %+v; want browsers %v, OSes %v, devices %v", stats, tc.browsers, tc.oses, tc.devices)
+			}
+		}
+		t.Run(tc.period, fetch)
+		if tc.period == "1y" {
+			// Fresh database data must not replace the cached breakdown before its TTL.
+			insertDaily(now.AddDate(0, 0, -180), org.ID, property.ID, "New data", "Linux", "Desktop", 1, 100)
+			t.Run("cached year", fetch)
+		}
+	}
 }
 
 func TestGetPropertyRuleStats(t *testing.T) {

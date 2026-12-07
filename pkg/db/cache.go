@@ -344,6 +344,7 @@ const (
 	orgSearchCacheKeyPrefix
 	orgStatsCacheKeyPrefix
 	edgeSettingsBySitekeyCacheKeyPrefix
+	propertyUserAgentStatsCacheKeyPrefix
 	// IMPORTANT: add new fields ONLY to the end
 	// Add new fields _above_
 	CACHE_KEY_PREFIXES_COUNT
@@ -400,6 +401,7 @@ func init() {
 	cachePrefixToStrings[orgSearchCacheKeyPrefix] = "orgSearch/"
 	cachePrefixToStrings[orgStatsCacheKeyPrefix] = "orgStats/"
 	cachePrefixToStrings[edgeSettingsBySitekeyCacheKeyPrefix] = "edgeSitekey/"
+	cachePrefixToStrings[propertyUserAgentStatsCacheKeyPrefix] = "propertyUserAgentStats/"
 
 	for i, v := range cachePrefixToStrings {
 		if len(v) == 0 && i != int(retiredSessionCacheKeyPrefix) {
@@ -439,6 +441,7 @@ func init() {
 	gob.Register([]*common.OrgTimeCount{})
 	gob.Register([]*common.TimePeriodStat{})
 	gob.Register(&common.OrgTimePeriodStats{})
+	gob.Register(&common.PropertyUserAgentStats{})
 	gob.Register(&cachedPropertyRuleStats{})
 	gob.Register([]*common.FormSubmitStat{})
 	gob.Register([]*dbgen.GetFormAuditLogsRow{})

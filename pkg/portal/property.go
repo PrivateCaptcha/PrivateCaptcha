@@ -558,32 +558,32 @@ func (s *Server) getPropertyWizardServerStep(w http.ResponseWriter, r *http.Requ
 	return &ViewModel{Model: ctx, View: propertyWizardServerSetupTemplate, IsNew: true}, nil
 }
 
-func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
+func (s *Server) propertyStatsScope(w http.ResponseWriter, r *http.Request) (*dbgen.Property, common.TimePeriod) {
 	ctx := r.Context()
 
 	user, err := s.SessionUser(ctx, s.Session(w, r))
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-		return
+		return nil, 0
 	}
 
 	// we fetch full org and property to verify parameters as they should be cached anyways, if correct
 	org, level, err := s.Org(user, r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
+		return nil, 0
 	}
 
 	if level.Valid && level.AccessLevel == dbgen.AccessLevelInvited {
 		slog.WarnContext(ctx, "User is only invited, not a member of this org", "orgID", org.ID, "userID", user.ID)
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-		return
+		return nil, 0
 	}
 
 	property, err := s.Property(org, r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
+		return nil, 0
 	}
 
 	periodStr := r.PathValue(common.ParamPeriod)
@@ -601,11 +601,19 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(ctx, "Incorrect period argument", "period", periodStr)
 		period = common.TimePeriodToday
 	}
+	return property, period
+}
 
+func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
+	property, period := s.propertyStatsScope(w, r)
+	if property == nil {
+		return
+	}
+	ctx := r.Context()
 	requested := []*PropertyStatsPoint{}
 	verified := []*PropertyStatsPoint{}
 
-	if stats, err := s.TimeSeries.RetrievePropertyStatsByPeriod(ctx, org.ID, property.ID, period); err == nil {
+	if stats, err := s.TimeSeries.RetrievePropertyStatsByPeriod(ctx, property.OrgID.Int32, property.ID, period); err == nil {
 		anyNonZero := false
 		for _, st := range stats {
 			if (st.RequestsCount > 0) || (st.VerifiesCount > 0) {
@@ -631,6 +639,31 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 		Verified:  verified,
 	}
 
+	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
+}
+
+func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Request) {
+	property, period := s.propertyStatsScope(w, r)
+	if property == nil {
+		return
+	}
+	ctx := r.Context()
+	orgID := property.OrgID.Int32
+	stats, err := s.TimeSeries.RetrievePropertyUserAgentStats(ctx, orgID, property.ID, period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve property user agent stats", "orgID", orgID, "propertyID", property.ID, common.ErrAttr(err))
+		status := http.StatusInternalServerError
+		if errors.Is(err, db.ErrMaintenance) {
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	response := PropertyUserAgentStatsResponse{
+		Browsers: stats.Browsers,
+		OSes:     stats.OSes,
+		Devices:  stats.Devices,
+	}
 	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
 }
 

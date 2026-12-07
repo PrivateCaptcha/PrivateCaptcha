@@ -32,6 +32,7 @@ module.exports = {
                     50: '#f5f7f0',
                     80: '#ecf0e7',
                     250: '#c5d1b7',
+                    300: '#aab49d',
                 },
                 'pc-blue': {
                     DEFAULT: '#709ecc',

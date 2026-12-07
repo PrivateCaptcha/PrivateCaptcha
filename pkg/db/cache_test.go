@@ -66,7 +66,8 @@ func TestCacheKeyPrefixNumericValuesRemainStable(t *testing.T) {
 		{orgSearchCacheKeyPrefix, 36},
 		{orgStatsCacheKeyPrefix, 37},
 		{edgeSettingsBySitekeyCacheKeyPrefix, 38},
-		{CACHE_KEY_PREFIXES_COUNT, 39},
+		{propertyUserAgentStatsCacheKeyPrefix, 39},
+		{CACHE_KEY_PREFIXES_COUNT, 40},
 	}
 	for _, fixture := range fixtures {
 		if fixture.prefix != fixture.value {

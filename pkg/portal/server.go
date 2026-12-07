@@ -452,6 +452,11 @@ func (s *Server) setupWithPrefix(rg *common.RouteGenerator, security alice.Const
 		http.HandlerFunc(s.getPropertyStats),
 	)
 	rg.Handle(
+		rg.Get(common.OrgEndpoint, arg(common.ParamOrg), common.PropertyEndpoint, arg(common.ParamProperty), common.UserAgentStatsEndpoint, arg(common.ParamPeriod)),
+		privateRead,
+		http.HandlerFunc(s.getPropertyUserAgentStats),
+	)
+	rg.Handle(
 		rg.Get(common.OrgEndpoint, arg(common.ParamOrg), common.FormEndpoint, arg(common.ParamForm), common.StatsEndpoint, arg(common.ParamPeriod)),
 		privateRead,
 		http.HandlerFunc(s.getFormStats),
