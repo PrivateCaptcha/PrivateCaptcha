@@ -901,7 +901,7 @@ func TestRenderHTML(t *testing.T) {
 				Property: stubProperty("Foo", "123"),
 				Org:      stubOrg("123"),
 			},
-			selector: `[x-data="chartComponent()"] section[data-stats-url="/org/123/property/1/useragentstats"] h3`,
+			selector: `[x-data="chartComponent()"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
 			matches:  []string{"Top browsers", "Top operating systems", "Top devices"},
 		},
 		{
