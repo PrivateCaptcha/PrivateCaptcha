@@ -1530,6 +1530,118 @@ func TestGetOrgPropertySettings(t *testing.T) {
 	}
 }
 
+func TestGetOrgPropertySettingsOrgOwner(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	owner, org1, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"_owner", testPlan)
+	if err != nil {
+		t.Fatalf("Failed to create owner account: %v", err)
+	}
+
+	// owner also owns a second org so there is a valid move target
+	org2, _, err := store.Impl().CreateNewOrganization(ctx, t.Name()+"-another-org", owner.ID)
+	if err != nil {
+		t.Fatalf("Failed to create extra org: %v", err)
+	}
+
+	// a member (distinct from the org owner) creates the property within the owner's org,
+	// so property.CreatorID == member.ID and property.OrgOwnerID == owner.ID
+	member, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"_member", testPlan)
+	if err != nil {
+		t.Fatalf("Failed to create member account: %v", err)
+	}
+	if _, err := store.Impl().InviteUserToOrg(ctx, owner, org1, member); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().JoinOrg(ctx, org1.ID, member); err != nil {
+		t.Fatal(err)
+	}
+
+	property, _, err := server.Store.Impl().CreateNewProperty(ctx,
+		db_tests.CreateNewPropertyParams(member.ID, "get-org-property-settings-owner.example.com"), org1)
+	if err != nil {
+		t.Fatalf("Failed to create property: %v", err)
+	}
+
+	if property.CreatorID.Int32 != member.ID {
+		t.Fatalf("expected property.CreatorID to be member (%d), got %d", member.ID, property.CreatorID.Int32)
+	}
+	if property.OrgOwnerID.Int32 != owner.ID {
+		t.Fatalf("expected property.OrgOwnerID to be owner (%d), got %d", owner.ID, property.OrgOwnerID.Int32)
+	}
+
+	srv := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(srv)
+
+	t.Run("OrgOwnerNonCreator", func(t *testing.T) {
+		cookie, err := portal_tests.AuthenticateSuite(ctx, owner.Email, srv, server.XSRF, server.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest("GET", fmt.Sprintf("/org/%s/property/%s/tab/settings", server.IDHasher.Encrypt(int(org1.ID)), server.IDHasher.Encrypt(int(property.ID))), nil)
+		req.AddCookie(cookie)
+		req.SetPathValue(common.ParamOrg, server.IDHasher.Encrypt(int(org1.ID)))
+		req.SetPathValue(common.ParamProperty, server.IDHasher.Encrypt(int(property.ID)))
+
+		w := httptest.NewRecorder()
+		renderCtx, auditEvent, err := server.getOrgPropertySettings(w, req)
+		if err != nil {
+			t.Fatalf("Expected no error, got: %v", err)
+		}
+		if renderCtx == nil {
+			t.Fatal("Expected render context to be populated, got nil")
+		}
+		if renderCtx.Tab != propertySettingsTabIndex {
+			t.Errorf("Expected tab to be %d, got %d", propertySettingsTabIndex, renderCtx.Tab)
+		}
+		if !renderCtx.CanMove {
+			t.Error("Expected org owner (non-creator) to be able to move the property, got CanMove=false")
+		}
+		if len(renderCtx.Orgs) == 0 {
+			t.Error("Expected org owner (non-creator) to see move target orgs, got empty Orgs")
+		}
+		if auditEvent == nil {
+			t.Error("Expected audit event to be populated")
+		}
+	})
+
+	t.Run("Creator", func(t *testing.T) {
+		cookie, err := portal_tests.AuthenticateSuite(ctx, member.Email, srv, server.XSRF, server.Sessions)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		req := httptest.NewRequest("GET", fmt.Sprintf("/org/%s/property/%s/tab/settings", server.IDHasher.Encrypt(int(org1.ID)), server.IDHasher.Encrypt(int(property.ID))), nil)
+		req.AddCookie(cookie)
+		req.SetPathValue(common.ParamOrg, server.IDHasher.Encrypt(int(org1.ID)))
+		req.SetPathValue(common.ParamProperty, server.IDHasher.Encrypt(int(property.ID)))
+
+		w := httptest.NewRecorder()
+		renderCtx, _, err := server.getOrgPropertySettings(w, req)
+		if err != nil {
+			t.Fatalf("Expected no error, got: %v", err)
+		}
+		if renderCtx == nil {
+			t.Fatal("Expected render context to be populated, got nil")
+		}
+		if !renderCtx.CanMove {
+			t.Error("Expected property creator to be able to move the property, got CanMove=false")
+		}
+		if len(renderCtx.Orgs) == 0 {
+			t.Error("Expected property creator to see move target orgs, got empty Orgs")
+		}
+	})
+
+	// sanity-check the unused org was created and is distinct from the property's org
+	if org2.ID == org1.ID {
+		t.Fatalf("expected distinct orgs, both are %d", org1.ID)
+	}
+}
+
 func TestGetPropertyDashboard(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")

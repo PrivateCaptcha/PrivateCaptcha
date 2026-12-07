@@ -817,8 +817,8 @@ func (s *Server) getOrgPropertySettings(w http.ResponseWriter, r *http.Request) 
 		return nil, nil, err
 	}
 
-	// only property owner can move it around
-	if user.ID == property.CreatorID.Int32 {
+	// the org owner (distinct from the property creator) is also allowed to move it
+	if (user.ID == property.CreatorID.Int32) || (user.ID == property.OrgOwnerID.Int32) {
 		if orgs, err := s.Store.Impl().RetrieveUserOrganizations(ctx, user.ID); err == nil {
 			renderCtx.Orgs = orgsToUserOrgs(orgs, s.IDHasher)
 
