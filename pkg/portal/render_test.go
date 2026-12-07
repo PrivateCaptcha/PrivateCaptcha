@@ -902,7 +902,7 @@ func TestRenderHTML(t *testing.T) {
 				Org:      stubOrg("123"),
 			},
 			selector: `[x-data="chartComponent()"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
-			matches:  []string{"Top browsers", "Top operating systems", "Top devices"},
+			matches:  []string{"Browsers", "Operating systems", "Devices"},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.IntegrationsEndpoint, "snippet-controls"},
