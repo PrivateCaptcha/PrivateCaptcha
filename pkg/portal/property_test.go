@@ -866,7 +866,7 @@ func TestGetPropertyStats(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	verifyOnlyTime := now.Add(-3 * time.Hour)
 	accessRecords := []*common.AccessRecord{
 		{
@@ -1007,26 +1007,31 @@ func TestGetPropertyStats(t *testing.T) {
 			}
 
 			if p.period == common.TimePeriodWeek {
-				// Week reads request_logs_1d / verify_logs_1d whose MVs bucket with toStartOfDay,
-				// so every returned point must align to UTC midnight and the chart must yield
-				// daily buckets (today + up to 7 prior days, 7-8 points) rather than the
-				// 6-hour fabricated buckets that the previous query produced (~29 points).
-				const secondsPerDay int64 = 24 * 60 * 60
+				// ClickHouse fills empty days; the in-memory store only returns days with records.
+				const day = 24 * time.Hour
+				const secondsPerDay = int64(day / time.Second)
+				minBuckets, maxBuckets := 7, 8
+				if _, ok := timeSeries.(*db.MemoryTimeSeries); ok {
+					firstDay := verifyOnlyTime.Truncate(day)
+					lastDay := accessRecords[0].Timestamp.Truncate(day)
+					minBuckets = int(lastDay.Sub(firstDay)/day) + 1
+					maxBuckets = minBuckets
+				}
 				for _, pt := range stats.Requested {
 					if pt.Date%secondsPerDay != 0 {
-						t.Errorf("Week requested bucket %d not aligned to UTC midnight (6-hour bucket bug)", pt.Date)
+						t.Errorf("Week requested bucket %d not aligned to UTC midnight", pt.Date)
 					}
 				}
 				for _, pt := range stats.Verified {
 					if pt.Date%secondsPerDay != 0 {
-						t.Errorf("Week verified bucket %d not aligned to UTC midnight (6-hour bucket bug)", pt.Date)
+						t.Errorf("Week verified bucket %d not aligned to UTC midnight", pt.Date)
 					}
 				}
-				if len(stats.Requested) < 7 || len(stats.Requested) > 8 {
-					t.Errorf("Week requested bucket count = %d, want 7-8 daily buckets (buggy code yields ~29 6-hour buckets)", len(stats.Requested))
+				if n := len(stats.Requested); n < minBuckets || n > maxBuckets {
+					t.Errorf("Week requested bucket count = %d, want %d-%d daily buckets", n, minBuckets, maxBuckets)
 				}
-				if len(stats.Verified) < 7 || len(stats.Verified) > 8 {
-					t.Errorf("Week verified bucket count = %d, want 7-8 daily buckets (buggy code yields ~29 6-hour buckets)", len(stats.Verified))
+				if n := len(stats.Verified); n < minBuckets || n > maxBuckets {
+					t.Errorf("Week verified bucket count = %d, want %d-%d daily buckets", n, minBuckets, maxBuckets)
 				}
 			}
 		})
@@ -1204,7 +1209,7 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			[]bucket{{"Linux", 56}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 56}, {"Mobile", 12}}},
 	} {
 		fetch := func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/useragentstats/%s",
+			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/uastats/%s",
 				server.IDHasher.Encrypt(int(org.ID)), server.IDHasher.Encrypt(int(property.ID)), tc.period), nil)
 			req.AddCookie(cookie)
 			w := httptest.NewRecorder()
