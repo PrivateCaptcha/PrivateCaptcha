@@ -21,6 +21,38 @@
         demoWidget.onCaptchaReset();
     }
 
+    function renderUserAgentChart(element, entries, emptyMessage) {
+        element.replaceChildren();
+        const chart = d3.select(element);
+        if (!entries?.length) {
+            chart.append('p').attr('class', 'text-sm text-pc-grey-600').text(emptyMessage);
+            return;
+        }
+
+        const total = d3.sum(entries, entry => entry.count) || 1;
+        const share = entry => entry.count / total;
+        const format = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 });
+        const formatCount = new Intl.NumberFormat();
+        const rows = chart.append('ul')
+            .attr('class', 'space-y-3')
+            .attr('role', 'list')
+            .selectAll('li').data(entries).join('li');
+
+        const labels = rows.append('div')
+            .attr('class', 'mb-1 flex justify-between gap-2 text-sm text-pc-grey-800');
+        labels.append('span').attr('class', 'min-w-0 break-words').text(entry => entry.name);
+        labels.append('span').attr('class', 'shrink-0 tabular-nums').text(entry => format.format(share(entry)));
+        rows.append('span').attr('class', 'sr-only').text(entry => ` ${formatCount.format(entry.count)} requests`);
+
+        rows.append('div')
+            .attr('aria-hidden', 'true')
+            .attr('title', entry => formatCount.format(entry.count))
+            .attr('class', 'group rounded-pc bg-pc-pastel-80')
+            .append('span')
+            .attr('class', 'block h-2 rounded-pc bg-pc-pastel-300 group-hover:bg-pc-pastel-250')
+            .style('width', entry => `${100 * share(entry)}%`);
+    }
+
     function chartComponent() {
         // Declare 'chart' with 'let' to prevent it from being reactive in Alpine.js. 
         let chart;
@@ -283,23 +315,27 @@
         return {
             // https://d3js.org/d3-time-format#locale_format
             isLoading: false,
+            isBreakdownLoading: false,
+            hasMainChartData: false,
+            get isPeriodLoading() {
+                return this.isLoading || this.isBreakdownLoading;
+            },
             period: '24h',
             challengesRequested: 0,
             challengesVerified: 0,
             csrRate: 0.0,
-            async init() {
-                this.updateChart('24h');
+            init() {
+                return this.updateChart();
             },
-            async fetchChartData(period, maxRetries = 3, baseDelay = 1000) {
+            async fetchChartData(url, period, maxRetries = 3, baseDelay = 1000) {
                 const allowedPeriods = ['24h', '7d', '30d', '1y'];
                 const fallbackPeriod = '24h';
                 const normalizedPeriod = allowedPeriods.includes(period) ? period : fallbackPeriod;
                 const encodedPeriod = encodeURIComponent(normalizedPeriod);
 
-                this.isLoading = true;
                 try {
                     for (let attempt = 1; attempt <= maxRetries; attempt++) {
-                        const response = await fetch(this.$refs.chart.dataset.statsUrl + '/' + encodedPeriod);
+                        const response = await fetch(url + '/' + encodedPeriod);
                         if (response.ok) {
                             return await response.json();
                         }
@@ -315,17 +351,35 @@
                     }
                 } catch (error) {
                     console.error('Error fetching chart data:', error);
-                    return null;
-                } finally {
-                    this.isLoading = false;
                 }
+                return null;
             },
             async updateChart() {
-                const data = await this.fetchChartData(this.period);
+                const period = this.period;
+                this.isLoading = true;
+                this.isBreakdownLoading = true;
+                this.hasMainChartData = false;
 
-                if (data && data.verified && data.requested &&
-                    ((data.verified.length > 0) || (data.requested.length > 0))) {
-                    setChartData(this.$refs.chart, data, tickFunction[this.period], tickFilter[this.period]);
+                // Start the main request first. Its response controls whether the breakdown is shown.
+                const requests = this.fetchChartData(this.$refs.chart.dataset.statsUrl, period)
+                    .then(data => this.renderRequestsChart(data, period))
+                    .finally(() => { this.isLoading = false; });
+                const breakdown = this.fetchChartData(this.$refs.breakdown.dataset.statsUrl, period)
+                    .then(data => this.renderBreakdownCharts(data))
+                    .finally(() => { this.isBreakdownLoading = false; });
+                await Promise.all([requests, breakdown]);
+            },
+            renderBreakdownCharts(breakdown) {
+                const emptyMessage = breakdown ? 'No data available' : 'Could not load breakdown';
+                renderUserAgentChart(this.$refs.browserChart, breakdown?.browsers, emptyMessage);
+                renderUserAgentChart(this.$refs.osChart, breakdown?.oses, emptyMessage);
+                renderUserAgentChart(this.$refs.deviceChart, breakdown?.devices, emptyMessage);
+            },
+            renderRequestsChart(data, period) {
+                this.hasMainChartData = Boolean(data?.verified && data.requested &&
+                    (data.verified.length > 0 || data.requested.length > 0));
+                if (this.hasMainChartData) {
+                    setChartData(this.$refs.chart, data, tickFunction[period], tickFilter[period]);
 
                     const requestedSum = data.requested.reduce((sum, item) => sum + item.y, 0);
                     const verifiedSum = data.verified.reduce((sum, item) => sum + item.y, 0);
@@ -338,7 +392,7 @@
                     this.challengesVerified = formatter.format(verifiedSum);
                     this.csrRate = requestedSum === 0 ? "N/A" : `${(rate * 100).toFixed(2)}%`;
                 } else {
-                    drawNoData(this.$refs.chart, tickFunction[this.period], periodLength[this.period]);
+                    drawNoData(this.$refs.chart, tickFunction[period], periodLength[period]);
 
                     this.challengesRequested = 0;
                     this.challengesVerified = 0;

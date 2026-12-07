@@ -60,4 +60,6 @@ const (
 	TestEndpoint          = "test"
 	CacheEndpoint         = "cache"
 	SearchEndpoint        = "search"
+
+	UserAgentStatsEndpoint = "useragentstats"
 )
