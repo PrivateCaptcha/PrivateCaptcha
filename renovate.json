@@ -6,6 +6,7 @@
   ],
   "minimumReleaseAge": "14 days",
   "internalChecksFilter": "strict",
+  "rebaseWhen": "auto",
   "postUpdateOptions": ["gomodTidy"],
   "prConcurrentLimit": 5,
   "automerge": false,
