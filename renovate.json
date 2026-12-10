@@ -71,6 +71,13 @@
       "matchFileNames": ["web/**", "widget/**"],
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true
+    },
+    {
+        "description": "Automerge minor and patch GitHub Actions updates",
+        "matchManagers": ["github-actions"],
+        "matchDepTypes": ["action", "workflow"],
+        "matchUpdateTypes": ["patch"],
+        "automerge": true
     }
   ]
 }
