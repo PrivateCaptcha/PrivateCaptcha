@@ -21,10 +21,9 @@
       "automerge": false
     },
     {
-      "description": "Automerge patch and minor updates of Go modules hosted at golang.org and github.com",
+      "description": "Automerge patch and minor updates of Go modules",
       "matchManagers": ["gomod"],
       "matchDatasources": ["go"],
-      "matchPackageNames": ["golang.org/**", "github.com/**"],
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true
     },
