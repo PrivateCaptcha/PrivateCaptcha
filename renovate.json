@@ -1,26 +1,76 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:base"
+    "config:recommended",
+    "helpers:pinGitHubActionDigestsToSemver"
   ],
   "minimumReleaseAge": "14 days",
   "internalChecksFilter": "strict",
   "postUpdateOptions": ["gomodTidy"],
   "prConcurrentLimit": 5,
+  "automerge": false,
+  "automergeType": "pr",
+  "platformAutomerge": false,
+  "ignoreTests": false,
+  "internalChecksAsSuccess": false,
   "packageRules": [
     {
-      "matchDepTypes": ["action"],
-      "pinDigests": true
+      "description": "Default to manual merging unless explicitly allowed below",
+      "matchPackageNames": ["*"],
+      "automerge": false
     },
     {
-      "extends": ["helpers:pinGitHubActionDigests"],
-      "extractVersion": "^(?<version>v?\\d+\\.\\d+\\.\\d+)$",
-      "versioning": "regex:^v?(?<major>\\d+)(\\.(?<minor>\\d+)\\.(?<patch>\\d+))?$"
+      "description": "Automerge patch and minor updates of Go modules hosted at golang.org and github.com",
+      "matchManagers": ["gomod"],
+      "matchDatasources": ["go"],
+      "matchPackageNames": ["golang.org/**", "github.com/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
     },
     {
+      "description": "Enable updates to the Go version directive in go.mod",
+      "matchManagers": ["gomod"],
+      "matchDepTypes": ["golang"],
+      "matchDepNames": ["go"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "Keep Go version patch updates separate from minor updates",
+      "matchDatasources": ["golang-version"],
+      "separateMinorPatch": true
+    },
+    {
+      "description": "Automerge Go language and toolchain patch updates only",
+      "matchDatasources": ["golang-version"],
       "matchUpdateTypes": ["patch"],
-      "automerge": true,
-      "automergeType": "branch"
+      "automerge": true
+    },
+    {
+      "description": "Automerge minor and patch Docker tag updates",
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
+    {
+      "description": "Keep Go Docker image patch updates separate from minor updates",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["golang", "library/golang", "docker.io/golang", "docker.io/library/golang"],
+      "separateMinorPatch": true
+    },
+    {
+      "description": "Require manual review for Go Docker image minor updates too",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": ["golang", "library/golang", "docker.io/golang", "docker.io/library/golang"],
+      "matchUpdateTypes": ["minor"],
+      "automerge": false
+    },
+    {
+      "description": "Automerge npm patch and minor updates in web and widget",
+      "matchManagers": ["npm"],
+      "matchDatasources": ["npm"],
+      "matchFileNames": ["web/**", "widget/**"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
     }
   ]
 }
