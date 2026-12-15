@@ -56,13 +56,13 @@ func (s *Server) setupEnterprise(rg *common.RouteGenerator, publicChain alice.Ch
 }
 
 func (s *Server) RegisterTaskHandlers(ctx context.Context) {
-	if ok := s.AsyncTasks.Register(createPropertiesHandlerID, s.handleCreateProperties); !ok {
+	if ok := s.AsyncTasks.Register(createPropertiesHandlerID, s.handleCreateProperties, db.DefaultAsyncTaskMaxAttempts); !ok {
 		slog.ErrorContext(ctx, "Failed to register async task handler", "handler", createPropertiesHandlerID)
 	}
-	if ok := s.AsyncTasks.Register(deletePropertiesHandlerID, s.handleDeleteProperties); !ok {
+	if ok := s.AsyncTasks.Register(deletePropertiesHandlerID, s.handleDeleteProperties, db.DefaultAsyncTaskMaxAttempts); !ok {
 		slog.ErrorContext(ctx, "Failed to register async task handler", "handler", deletePropertiesHandlerID)
 	}
-	if ok := s.AsyncTasks.Register(updatePropertiesHandlerID, s.handleUpdateProperties); !ok {
+	if ok := s.AsyncTasks.Register(updatePropertiesHandlerID, s.handleUpdateProperties, db.DefaultAsyncTaskMaxAttempts); !ok {
 		slog.ErrorContext(ctx, "Failed to register async task handler", "handler", updatePropertiesHandlerID)
 	}
 }

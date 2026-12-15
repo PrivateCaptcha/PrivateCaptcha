@@ -7,18 +7,23 @@ VALUES ($1, $2, $3, $4, $5)
 RETURNING id;
 
 -- name: GetPendingAsyncTasks :many
+WITH handler_limits AS (
+    SELECT UNNEST(sqlc.arg(handlers)::TEXT[]) AS handler,
+           UNNEST(sqlc.arg(max_attempts)::INT[]) AS max_attempts
+)
 SELECT sqlc.embed(ar)
 FROM backend.async_tasks ar
 INNER JOIN backend.users u ON ar.user_id = u.id
+INNER JOIN handler_limits limits ON ar.handler = limits.handler
 WHERE ar.processed_at IS NULL
-  AND ar.scheduled_at >= $1
+  AND ar.scheduled_at >= sqlc.arg(scheduled_at)
   AND ar.scheduled_at <= NOW()
   AND u.deleted_at IS NULL
-  AND ar.processing_attempts < $2
+  AND ar.processing_attempts < limits.max_attempts
 ORDER BY
     (ar.processing_attempts > 0),  -- false (0 attempts) first
     random()
-LIMIT $3;
+LIMIT sqlc.arg(batch_limit);
 
 -- name: ClaimAsyncTask :execrows
 -- Atomically claim a pending task for execution. Increments processing_attempts

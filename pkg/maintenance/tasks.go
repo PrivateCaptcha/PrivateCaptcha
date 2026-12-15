@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -13,30 +14,35 @@ import (
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
 )
 
+const maxAsyncTaskAttempts = 50
+
 var (
 	errHandlerCrashed = errors.New("async task handler crashed")
 	errUnknownHandler = errors.New("handler is not register for the task")
 )
 
+type asyncTaskRegistration struct {
+	fn          db.AsyncTaskHandler
+	maxAttempts int32
+}
+
 // AsyncTaskJob is more of a dead-letter-queue rather than of a "real" processing
 // because we should be processing tasks almost immediately
 type AsyncTasksJob struct {
 	mux          sync.Mutex
-	Handlers     map[string]db.AsyncTaskHandler
+	handlers     map[string]asyncTaskRegistration
 	BusinessDB   db.Implementor
 	Count        int
 	PastInterval time.Duration
-	MaxAttempts  int
 	Semaphore    chan struct{}
 }
 
 func NewAsyncTasksJob(store db.Implementor) *AsyncTasksJob {
 	return &AsyncTasksJob{
-		Handlers:     map[string]db.AsyncTaskHandler{},
+		handlers:     make(map[string]asyncTaskRegistration),
 		BusinessDB:   store,
 		Count:        5,
 		PastInterval: 24 * time.Hour,
-		MaxAttempts:  2,
 		Semaphore:    make(chan struct{}, 10), // we allow 10 "immediate" background jobs
 	}
 }
@@ -44,7 +50,7 @@ func NewAsyncTasksJob(store db.Implementor) *AsyncTasksJob {
 type AsyncTasksParams struct {
 	Count        int           `json:"count"`
 	PastInterval time.Duration `json:"past_interval"`
-	MaxAttempts  int           `json:"max_attempts"`
+	MaxAttempts  *int32        `json:"max_attempts,omitempty"` // Optional cap for this run.
 }
 
 var _ common.PeriodicJob = (*AsyncTasksJob)(nil)
@@ -56,15 +62,22 @@ func (j *AsyncTasksJob) Timeout() time.Duration {
 
 func (j *AsyncTasksJob) Trigger() <-chan struct{} { return nil }
 
-func (j *AsyncTasksJob) Register(handler string, fn db.AsyncTaskHandler) bool {
-	j.mux.Lock()
-	defer j.mux.Unlock()
-
-	if _, ok := j.Handlers[handler]; ok {
+func (j *AsyncTasksJob) Register(handler string, fn db.AsyncTaskHandler, maxAttempts int32) bool {
+	if maxAttempts <= 0 {
 		return false
 	}
 
-	j.Handlers[handler] = fn
+	j.mux.Lock()
+	defer j.mux.Unlock()
+
+	if _, ok := j.handlers[handler]; ok {
+		return false
+	}
+
+	j.handlers[handler] = asyncTaskRegistration{
+		fn:          fn,
+		maxAttempts: min(maxAttempts, maxAsyncTaskAttempts),
+	}
 	return true
 }
 
@@ -72,7 +85,7 @@ func (j *AsyncTasksJob) Deregister(handler string) {
 	j.mux.Lock()
 	defer j.mux.Unlock()
 
-	delete(j.Handlers, handler)
+	delete(j.handlers, handler)
 }
 
 func (j *AsyncTasksJob) Interval() time.Duration {
@@ -90,7 +103,6 @@ func (j *AsyncTasksJob) NewParams() any {
 	return &AsyncTasksParams{
 		Count:        j.Count,
 		PastInterval: j.PastInterval,
-		MaxAttempts:  j.MaxAttempts,
 	}
 }
 
@@ -105,14 +117,18 @@ func (j *AsyncTasksJob) RunOnce(ctx context.Context, params any) error {
 	handlerCtx, cancel := context.WithTimeout(ctx, j.Interval())
 	defer cancel()
 
-	tasks, err := j.BusinessDB.Impl().RetrievePendingAsyncTasks(ctx, p.Count, time.Now().UTC().Add(-p.PastInterval), p.MaxAttempts)
+	attemptCap := int32(math.MaxInt32)
+	if p.MaxAttempts != nil {
+		attemptCap = *p.MaxAttempts
+	}
+	tasks, err := j.BusinessDB.Impl().RetrievePendingAsyncTasks(ctx, p.Count, time.Now().UTC().Add(-p.PastInterval), j.handlerLimits(attemptCap))
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to retrieve pending tasks", common.ErrAttr(err))
 		return err
 	}
 
 	for _, task := range tasks {
-		if err := j.doExecute(handlerCtx, &task.AsyncTask); err != nil {
+		if err := j.doExecute(handlerCtx, &task.AsyncTask, attemptCap); err != nil {
 			slog.ErrorContext(ctx, "Failed to execute task handler", "handler", task.AsyncTask.Handler, "taskID", db.UUIDToString(task.AsyncTask.ID), common.ErrAttr(err))
 		}
 	}
@@ -120,11 +136,22 @@ func (j *AsyncTasksJob) RunOnce(ctx context.Context, params any) error {
 	return nil
 }
 
-func (j *AsyncTasksJob) getHandlerSafe(id string) (db.AsyncTaskHandler, bool) {
+func (j *AsyncTasksJob) handlerLimits(attemptCap int32) map[string]int32 {
 	j.mux.Lock()
 	defer j.mux.Unlock()
 
-	handler, ok := j.Handlers[id]
+	limits := make(map[string]int32, len(j.handlers))
+	for id, handler := range j.handlers {
+		limits[id] = min(handler.maxAttempts, attemptCap)
+	}
+	return limits
+}
+
+func (j *AsyncTasksJob) getHandlerSafe(id string) (asyncTaskRegistration, bool) {
+	j.mux.Lock()
+	defer j.mux.Unlock()
+
+	handler, ok := j.handlers[id]
 	return handler, ok
 }
 
@@ -140,18 +167,13 @@ func (j *AsyncTasksJob) Execute(ctx context.Context, task *dbgen.AsyncTask) erro
 		return nil
 	}
 
-	return j.doExecute(ctx, task)
+	return j.doExecute(ctx, task, math.MaxInt32)
 }
 
-func (j *AsyncTasksJob) doExecute(ctx context.Context, task *dbgen.AsyncTask) error {
+func (j *AsyncTasksJob) doExecute(ctx context.Context, task *dbgen.AsyncTask, attemptCap int32) error {
 	if handler, ok := j.getHandlerSafe(task.Handler); ok {
-		// Atomically claim the task before invoking the handler. The claim
-		// increments processing_attempts and only succeeds while the task is
-		// still pending (processed_at IS NULL) and below MaxAttempts. This
-		// prevents concurrent runners (the immediate attempt goroutine and the
-		// UniquePeriodicJob worker, or duplicate worker ticks) from executing
-		// the same task more than MaxAttempts times.
-		claimed, err := j.BusinessDB.Impl().ClaimAsyncTask(ctx, task.ID, j.MaxAttempts)
+		// Enforce the attempt limit atomically across immediate and periodic executions.
+		claimed, err := j.BusinessDB.Impl().ClaimAsyncTask(ctx, task.ID, min(handler.maxAttempts, attemptCap))
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to claim async task", "taskID", db.UUIDToString(task.ID), common.ErrAttr(err))
 			return err
@@ -164,7 +186,7 @@ func (j *AsyncTasksJob) doExecute(ctx context.Context, task *dbgen.AsyncTask) er
 			return nil
 		}
 
-		output, err := executeHandlerSafe(ctx, handler, task)
+		output, err := executeHandlerSafe(ctx, handler.fn, task)
 		var processedAt time.Time
 		if err == nil {
 			processedAt = time.Now().UTC()

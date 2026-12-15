@@ -150,7 +150,7 @@ func TestAsyncJob(t *testing.T) {
 	job.Register(handlerID, func(ctx context.Context, task *dbgen.AsyncTask) ([]byte, error) {
 		atomic.AddInt32(&executed, 1)
 		return nil, nil
-	})
+	}, db.DefaultAsyncTaskMaxAttempts)
 	defer job.Deregister(handlerID)
 
 	ctx := t.Context()

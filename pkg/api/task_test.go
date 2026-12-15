@@ -220,7 +220,7 @@ func TestAsyncTaskDoubleExecution(t *testing.T) {
 			return nil, context.DeadlineExceeded
 		}
 		return []byte(`{}`), nil
-	})
+	}, db.DefaultAsyncTaskMaxAttempts)
 	defer job.Deregister(handlerID)
 
 	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
@@ -279,6 +279,87 @@ func TestAsyncTaskDoubleExecution(t *testing.T) {
 	}
 }
 
+func TestAsyncTaskHandlerAttemptLimits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	t.Parallel()
+
+	ctx := common.TraceContext(t.Context(), t.Name())
+	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	job := maintenance.NewAsyncTasksJob(store)
+	handlerPrefix := xid.New().String()
+	tests := []struct {
+		handler     string
+		maxAttempts int32
+		task        *dbgen.AsyncTask
+	}{
+		{
+			handler:     handlerPrefix + "-one-attempt",
+			maxAttempts: 1,
+		},
+		{
+			handler:     handlerPrefix + "-four-attempts",
+			maxAttempts: 4,
+		},
+	}
+	executions := make(map[string]int32)
+	for i := range tests {
+		tc := &tests[i]
+		if !job.Register(tc.handler, func(_ context.Context, task *dbgen.AsyncTask) ([]byte, error) {
+			executions[task.Handler]++
+			return nil, context.DeadlineExceeded
+		}, tc.maxAttempts) {
+			t.Fatalf("could not register %s", tc.handler)
+		}
+		tc.task, err = store.Impl().CreateNewAsyncTask(ctx, struct{}{}, tc.handler, user, time.Now().UTC().Add(-time.Second), t.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := job.Execute(ctx, tc.task); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("immediate attempt for %s: got %v, want deadline exceeded", tc.handler, err)
+		}
+	}
+
+	if err := job.Execute(ctx, tests[0].task); err != nil {
+		t.Fatalf("immediate execution should skip the exhausted one-attempt task: %v", err)
+	}
+	params := job.NewParams().(*maintenance.AsyncTasksParams)
+	attemptCap := int32(1)
+	params.MaxAttempts = &attemptCap
+	if err := job.RunOnce(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	if got := executions[tests[1].handler]; got != 1 {
+		t.Fatalf("four-attempt handler executed %d times after capped run, want 1", got)
+	}
+
+	for range 4 {
+		if err := job.RunOnce(ctx, job.NewParams()); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range tests {
+		if got := executions[tc.handler]; got != tc.maxAttempts {
+			t.Errorf("%s executed %d times, want %d", tc.handler, got, tc.maxAttempts)
+		}
+		task, err := store.Impl().RetrieveAsyncTask(ctx, tc.task.ID, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if task.ProcessedAt.Valid || task.ProcessingAttempts != tc.maxAttempts {
+			t.Errorf("%s: processed = %v, attempts = %d; want unprocessed with %d attempts",
+				tc.handler, task.ProcessedAt.Valid, task.ProcessingAttempts, tc.maxAttempts)
+		}
+	}
+}
+
 // TestAsyncTaskClaimPreventsConcurrentExecution verifies the core fix: when
 // two runners call Execute on the same fresh task concurrently, the atomic
 // claim ensures only one of them runs the handler. This test fails before
@@ -295,13 +376,12 @@ func TestAsyncTaskClaimPreventsConcurrentExecution(t *testing.T) {
 
 	// MaxAttempts = 1 means only one claim can ever succeed for this task.
 	job := maintenance.NewAsyncTasksJob(store)
-	job.MaxAttempts = 1
 	handlerID := xid.New().String()
 	var executed int32
 	job.Register(handlerID, func(ctx context.Context, task *dbgen.AsyncTask) ([]byte, error) {
 		atomic.AddInt32(&executed, 1)
 		return []byte(`{}`), nil
-	})
+	}, 1)
 	defer job.Deregister(handlerID)
 
 	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
@@ -367,7 +447,7 @@ func TestAsyncTaskExecuteSkipsCompletedTask(t *testing.T) {
 	job.Register(handlerID, func(ctx context.Context, task *dbgen.AsyncTask) ([]byte, error) {
 		atomic.AddInt32(&executed, 1)
 		return []byte(`{"ok":true}`), nil
-	})
+	}, db.DefaultAsyncTaskMaxAttempts)
 	defer job.Deregister(handlerID)
 
 	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
@@ -440,10 +520,11 @@ func TestAsyncTaskExecuteSkipsExhaustedTask(t *testing.T) {
 	job := maintenance.NewAsyncTasksJob(store)
 	handlerID := xid.New().String()
 	var executed int32
+	const maxAttempts = db.DefaultAsyncTaskMaxAttempts
 	job.Register(handlerID, func(ctx context.Context, task *dbgen.AsyncTask) ([]byte, error) {
 		atomic.AddInt32(&executed, 1)
 		return nil, context.DeadlineExceeded
-	})
+	}, maxAttempts)
 	defer job.Deregister(handlerID)
 
 	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
@@ -456,14 +537,14 @@ func TestAsyncTaskExecuteSkipsExhaustedTask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Two errored attempts exhaust MaxAttempts (== 2 by default).
-	for i := 0; i < job.MaxAttempts; i++ {
+	// Two errored attempts exhaust the handler's attempt limit.
+	for i := range maxAttempts {
 		if err := job.Execute(ctx, task); err == nil {
 			t.Fatalf("Execute #%d error = nil, want non-nil", i+1)
 		}
 	}
-	if actual := atomic.LoadInt32(&executed); actual != int32(job.MaxAttempts) {
-		t.Fatalf("executed = %v after exhausting attempts, want %d", actual, job.MaxAttempts)
+	if actual := atomic.LoadInt32(&executed); actual != maxAttempts {
+		t.Fatalf("executed = %v after exhausting attempts, want %d", actual, maxAttempts)
 	}
 
 	exhausted, err := store.Impl().RetrieveAsyncTask(ctx, task.ID, nil)
@@ -473,8 +554,8 @@ func TestAsyncTaskExecuteSkipsExhaustedTask(t *testing.T) {
 	if exhausted.ProcessedAt.Valid {
 		t.Fatal("processed_at should be NULL for an exhausted-but-errored task")
 	}
-	if exhausted.ProcessingAttempts != int32(job.MaxAttempts) {
-		t.Fatalf("processing_attempts = %v, want %d", exhausted.ProcessingAttempts, job.MaxAttempts)
+	if exhausted.ProcessingAttempts != maxAttempts {
+		t.Fatalf("processing_attempts = %v, want %d", exhausted.ProcessingAttempts, maxAttempts)
 	}
 
 	// A third Execute must not run the handler: claim fails because
@@ -482,8 +563,8 @@ func TestAsyncTaskExecuteSkipsExhaustedTask(t *testing.T) {
 	if err := job.Execute(ctx, task); err != nil {
 		t.Fatalf("third Execute() error = %v, want nil (claim skip is not an error)", err)
 	}
-	if actual := atomic.LoadInt32(&executed); actual != int32(job.MaxAttempts) {
-		t.Fatalf("handler executed %v times, want %d (exhausted task must not re-run)", actual, job.MaxAttempts)
+	if actual := atomic.LoadInt32(&executed); actual != maxAttempts {
+		t.Fatalf("handler executed %v times, want %d (exhausted task must not re-run)", actual, maxAttempts)
 	}
 }
 
@@ -506,7 +587,7 @@ func TestAsyncTaskWorkerSkipsAlreadyClaimedTask(t *testing.T) {
 	job.Register(handlerID, func(ctx context.Context, task *dbgen.AsyncTask) ([]byte, error) {
 		atomic.AddInt32(&executed, 1)
 		return []byte(`{}`), nil
-	})
+	}, db.DefaultAsyncTaskMaxAttempts)
 	defer job.Deregister(handlerID)
 
 	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
@@ -555,7 +636,7 @@ func TestAsyncTaskHappyPathExecutesOnce(t *testing.T) {
 	job.Register(handlerID, func(ctx context.Context, task *dbgen.AsyncTask) ([]byte, error) {
 		atomic.AddInt32(&executed, 1)
 		return []byte(`{}`), nil
-	})
+	}, db.DefaultAsyncTaskMaxAttempts)
 	defer job.Deregister(handlerID)
 
 	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)

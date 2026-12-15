@@ -4603,7 +4603,7 @@ func (impl *BusinessStoreImpl) RetrieveAsyncTask(ctx context.Context, uuid pgtyp
 	return task, nil
 }
 
-func (impl *BusinessStoreImpl) RetrievePendingAsyncTasks(ctx context.Context, count int, before time.Time, maxProcessingAttempts int) ([]*dbgen.GetPendingAsyncTasksRow, error) {
+func (impl *BusinessStoreImpl) RetrievePendingAsyncTasks(ctx context.Context, count int, before time.Time, maxAttemptsByHandler map[string]int32) ([]*dbgen.GetPendingAsyncTasksRow, error) {
 	if count <= 0 {
 		return nil, ErrInvalidInput
 	}
@@ -4612,17 +4612,25 @@ func (impl *BusinessStoreImpl) RetrievePendingAsyncTasks(ctx context.Context, co
 		return nil, ErrMaintenance
 	}
 
+	handlers := make([]string, 0, len(maxAttemptsByHandler))
+	maxAttempts := make([]int32, 0, len(maxAttemptsByHandler))
+	for handler, limit := range maxAttemptsByHandler {
+		handlers = append(handlers, handler)
+		maxAttempts = append(maxAttempts, limit)
+	}
+
 	tasks, err := impl.querier.GetPendingAsyncTasks(ctx, &dbgen.GetPendingAsyncTasksParams{
-		ScheduledAt:        Timestampz(before),
-		ProcessingAttempts: int32(maxProcessingAttempts),
-		Limit:              int32(count),
+		Handlers:    handlers,
+		MaxAttempts: maxAttempts,
+		ScheduledAt: Timestampz(before),
+		BatchLimit:  int32(count),
 	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return []*dbgen.GetPendingAsyncTasksRow{}, nil
 		}
 
-		slog.ErrorContext(ctx, "Failed to retrieve async tasks", "before", before, "count", count, "attempts", maxProcessingAttempts, common.ErrAttr(err))
+		slog.ErrorContext(ctx, "Failed to retrieve async tasks", "before", before, "count", count, common.ErrAttr(err))
 
 		return nil, err
 	}
@@ -4656,7 +4664,7 @@ func (impl *BusinessStoreImpl) DeleteOldAsyncTasks(ctx context.Context, before t
 // unprocessed and below maxProcessingAttempts. It returns true when this
 // caller acquired the claim (rows affected > 0) and false when another
 // runner already completed the task or it has exhausted its attempts.
-func (impl *BusinessStoreImpl) ClaimAsyncTask(ctx context.Context, uuid pgtype.UUID, maxProcessingAttempts int) (bool, error) {
+func (impl *BusinessStoreImpl) ClaimAsyncTask(ctx context.Context, uuid pgtype.UUID, maxProcessingAttempts int32) (bool, error) {
 	if !uuid.Valid {
 		return false, ErrInvalidInput
 	}
@@ -4667,7 +4675,7 @@ func (impl *BusinessStoreImpl) ClaimAsyncTask(ctx context.Context, uuid pgtype.U
 
 	affected, err := impl.querier.ClaimAsyncTask(ctx, &dbgen.ClaimAsyncTaskParams{
 		ID:                 uuid,
-		ProcessingAttempts: int32(maxProcessingAttempts),
+		ProcessingAttempts: maxProcessingAttempts,
 	})
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to claim async task", "id", UUIDToString(uuid), common.ErrAttr(err))

@@ -247,7 +247,7 @@ func (s *Server) Init(ctx context.Context, templateBuilder *TemplatesBuilder, gi
 
 	s.Jobs = s
 	if s.AsyncTasks != nil {
-		if ok := s.AsyncTasks.Register(DeleteAccountHandlerID, s.HandleDeleteAccount); !ok {
+		if ok := s.AsyncTasks.Register(DeleteAccountHandlerID, s.HandleDeleteAccount, db.DefaultAsyncTaskMaxAttempts); !ok {
 			slog.ErrorContext(ctx, "Failed to register async task handler", "handler", DeleteAccountHandlerID)
 		}
 	}

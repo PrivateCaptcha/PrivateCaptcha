@@ -99,24 +99,30 @@ func (q *Queries) GetAsyncTask(ctx context.Context, id pgtype.UUID) (*AsyncTask,
 }
 
 const getPendingAsyncTasks = `-- name: GetPendingAsyncTasks :many
+WITH handler_limits AS (
+    SELECT UNNEST($3::TEXT[]) AS handler,
+           UNNEST($4::INT[]) AS max_attempts
+)
 SELECT ar.id, ar.handler, ar.input, ar.output, ar.user_id, ar.reference_id, ar.processing_attempts, ar.created_at, ar.scheduled_at, ar.processed_at
 FROM backend.async_tasks ar
 INNER JOIN backend.users u ON ar.user_id = u.id
+INNER JOIN handler_limits limits ON ar.handler = limits.handler
 WHERE ar.processed_at IS NULL
   AND ar.scheduled_at >= $1
   AND ar.scheduled_at <= NOW()
   AND u.deleted_at IS NULL
-  AND ar.processing_attempts < $2
+  AND ar.processing_attempts < limits.max_attempts
 ORDER BY
     (ar.processing_attempts > 0),  -- false (0 attempts) first
     random()
-LIMIT $3
+LIMIT $2
 `
 
 type GetPendingAsyncTasksParams struct {
-	ScheduledAt        pgtype.Timestamptz `db:"scheduled_at" json:"scheduled_at"`
-	ProcessingAttempts int32              `db:"processing_attempts" json:"processing_attempts"`
-	Limit              int32              `db:"limit" json:"limit"`
+	ScheduledAt pgtype.Timestamptz `db:"scheduled_at" json:"scheduled_at"`
+	BatchLimit  int32              `db:"batch_limit" json:"batch_limit"`
+	Handlers    []string           `db:"handlers" json:"handlers"`
+	MaxAttempts []int32            `db:"max_attempts" json:"max_attempts"`
 }
 
 type GetPendingAsyncTasksRow struct {
@@ -124,7 +130,12 @@ type GetPendingAsyncTasksRow struct {
 }
 
 func (q *Queries) GetPendingAsyncTasks(ctx context.Context, arg *GetPendingAsyncTasksParams) ([]*GetPendingAsyncTasksRow, error) {
-	rows, err := q.db.Query(ctx, getPendingAsyncTasks, arg.ScheduledAt, arg.ProcessingAttempts, arg.Limit)
+	rows, err := q.db.Query(ctx, getPendingAsyncTasks,
+		arg.ScheduledAt,
+		arg.BatchLimit,
+		arg.Handlers,
+		arg.MaxAttempts,
+	)
 	if err != nil {
 		return nil, err
 	}

@@ -2862,7 +2862,7 @@ func TestBusinessStoreImplRetrieveAsyncTask(t *testing.T) {
 func TestBusinessStoreImplRetrievePendingAsyncTasks(t *testing.T) {
 	t.Run("InvalidInput", func(t *testing.T) {
 		store := setupTestStore(t, nil)
-		_, err := store.RetrievePendingAsyncTasks(context.Background(), 0, time.Time{}, 0)
+		_, err := store.RetrievePendingAsyncTasks(context.Background(), 0, time.Time{}, nil)
 		if !errors.Is(err, ErrInvalidInput) {
 			t.Errorf("expected ErrInvalidInput, got %v", err)
 		}
