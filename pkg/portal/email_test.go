@@ -1,22 +1,90 @@
 package portal
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/config"
+	db_tests "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/tests"
 	emailpkg "github.com/PrivateCaptcha/PrivateCaptcha/pkg/email"
 )
 
 type captureSender struct {
-	message *emailpkg.Message
+	message  *emailpkg.Message
+	deadline time.Time
 }
 
-func (s *captureSender) SendEmail(_ context.Context, message *emailpkg.Message) error {
+func (s *captureSender) SendEmail(ctx context.Context, message *emailpkg.Message) error {
 	s.message = message
+	s.deadline, _ = ctx.Deadline()
 	return nil
+}
+
+type deadlineResponseWriter struct {
+	http.ResponseWriter
+	deadline time.Time
+}
+
+func (w *deadlineResponseWriter) SetWriteDeadline(deadline time.Time) error {
+	w.deadline = deadline
+	return nil
+}
+
+func TestPublicEmailDeadlines(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	user, _, err := db_tests.CreateNewAccountForTest(t.Context(), store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := &captureSender{}
+	previous := server.Mailer
+	server.Mailer = NewPortalMailer("https://cdn.example", "https://portal.example", sender, cfg, nil)
+	t.Cleanup(func() { server.Mailer = previous })
+
+	routes := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(routes)
+	srv := http.NewServeMux()
+	srv.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		sender.deadline = time.Time{}
+		recorder := &deadlineResponseWriter{ResponseWriter: w}
+		start := time.Now()
+		routes.ServeHTTP(recorder, r)
+		end := time.Now()
+		if sender.deadline.IsZero() {
+			t.Errorf("%s: no request deadline reached the mailer", r.URL.Path)
+		} else if sender.deadline.Before(start.Add(12*time.Second)) || sender.deadline.After(end.Add(12*time.Second)) {
+			t.Errorf("%s: expected a 12s request deadline at the mailer, got %v", r.URL.Path, sender.deadline.Sub(start))
+		}
+		if recorder.deadline.IsZero() {
+			t.Errorf("%s: no write deadline set", r.URL.Path)
+		} else if recorder.deadline.Before(start.Add(15*time.Second)) || recorder.deadline.After(end.Add(15*time.Second)) {
+			t.Errorf("%s: expected a 15s write deadline, got %v", r.URL.Path, recorder.deadline.Sub(start))
+		}
+	})
+
+	resp := loginSuite(srv, user.Email, server.XSRF.Token(""))
+	resp.Body.Close()
+	cookies := resp.Cookies()
+	idx := slices.IndexFunc(cookies, func(c *http.Cookie) bool { return c.Name == server.Sessions.CookieName })
+	if idx < 0 {
+		t.Fatal("login did not issue a session cookie")
+	}
+	resp = resend2faSuite(srv, user.Email, server.XSRF.Token(user.Email), cookies[idx])
+	resp.Body.Close()
+	resp = registerSuite(srv, "New User", t.Name()+"signup@privatecaptcha.com", server.XSRF.Token(""))
+	resp.Body.Close()
 }
 
 type mailConfig struct{}
@@ -86,6 +154,43 @@ func TestVerifyEmailBracketedNonIP(t *testing.T) {
 		if err := v.VerifyEmail(context.Background(), e); err != nil {
 			t.Errorf("VerifyEmail(%q) = %v, want nil", e, err)
 		}
+	}
+}
+
+type lockedLogBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedLogBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedLogBuffer) snapshot() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestTwoFactorFailureDoesNotLogCode(t *testing.T) {
+	var logs lockedLogBuffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	const code = "0A1B2Z"
+	mailer := NewPortalMailer("https://cdn.example", "https://portal.example", &failingSender{}, mailConfig{}, nil)
+	if err := mailer.SendTwoFactor(t.Context(), "user@example.com", code, "", "", false); !errors.Is(err, errFromFailingSender) {
+		t.Fatalf("expected sender error, got %v", err)
+	}
+	captured := logs.snapshot()
+	if !strings.Contains(captured, errFromFailingSender.Error()) {
+		t.Error("missing delivery error in logs")
+	}
+	if strings.Contains(captured, code) {
+		t.Error("delivery failure exposed the verification code in logs")
 	}
 }
 
