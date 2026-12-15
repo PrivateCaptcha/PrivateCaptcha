@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	htmltpl "html/template"
 	"log/slog"
 	texttpl "text/template"
@@ -65,6 +66,8 @@ type UserEmailNotificationsJob struct {
 
 var _ common.PeriodicJob = (*UserEmailNotificationsJob)(nil)
 
+const notificationUpdateTimeout = 5 * time.Second
+
 func (j *UserEmailNotificationsJob) Timeout() time.Duration {
 	return 5 * time.Minute
 }
@@ -97,11 +100,8 @@ func groupNotificationsByTemplate(ctx context.Context, notifications []*dbgen.Ge
 			continue
 		}
 
-		if list, ok := result[un.TemplateID.String]; ok {
-			result[un.TemplateID.String] = append(list, n)
-		} else {
-			result[un.TemplateID.String] = []*dbgen.GetPendingUserNotificationsRow{n}
-		}
+		hash := un.TemplateID.String
+		result[hash] = append(result[hash], n)
 	}
 
 	return result, orphanedIDs
@@ -254,24 +254,28 @@ func (j *UserEmailNotificationsJob) RunOnce(ctx context.Context, params any) err
 	}
 
 	groups, orphanedIDs := groupNotificationsByTemplate(ctx, notifications)
-	for tplHash, nn := range groups {
-		if len(nn) == 0 {
-			slog.WarnContext(ctx, "Skipping empty notifications for template", "hash", tplHash)
+	for hash, group := range groups {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+
+		tpl, err := j.retrieveTemplate(ctx, templates, hash)
+		if err != nil {
+			slog.ErrorContext(ctx, "Failed to get notifications template", common.ErrAttr(err))
 			continue
 		}
 
-		if tpl, err := j.retrieveTemplate(ctx, templates, tplHash); err == nil {
-			processedIDs := j.processNotificationsChunk(ctx, tpl, nn, b)
-			// NOTE: potentially it's not most efficient to update them piece by piece, but it's less error-prone
-			j.updateNotifications(ctx, nn, processedIDs)
-		} else {
-			slog.ErrorContext(ctx, "Failed to get notifications template", common.ErrAttr(err))
-		}
+		// Save each group's progress before moving on to the next template.
+		processedIDs, attempted := j.processNotificationsChunk(ctx, tpl, group, b)
+		j.updateNotifications(ctx, group[:attempted], processedIDs)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if len(orphanedIDs) > 0 {
-		// this will cause eventually for orphanned notifications to be excluded by attempt limit
-		_ = j.Store.Impl().MarkUserNotificationsAttempted(ctx, orphanedIDs)
+		// Orphaned notifications are eventually excluded by the attempt limit.
+		return j.Store.Impl().MarkUserNotificationsAttempted(ctx, orphanedIDs)
 	}
 
 	return nil
@@ -280,43 +284,34 @@ func (j *UserEmailNotificationsJob) RunOnce(ctx context.Context, params any) err
 func (j *UserEmailNotificationsJob) updateNotifications(ctx context.Context,
 	notifications []*dbgen.GetPendingUserNotificationsRow,
 	processedIDs []int32) {
-	markFailed := false
+	// Record accepted messages even if the job was canceled during the next send.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), notificationUpdateTimeout)
+	defer cancel()
+
 	if err := j.Store.Impl().MarkUserNotificationsProcessed(ctx, processedIDs, time.Now().UTC()); err != nil {
 		slog.ErrorContext(ctx, "Failed to mark notifications processed", common.ErrAttr(err))
 
-		// We try to mark them attempted here because they are excluded below
-		if len(processedIDs) > 0 {
-			if markErr := j.Store.Impl().MarkUserNotificationsAttempted(ctx, processedIDs); markErr != nil {
-				slog.ErrorContext(ctx, "Failed to mark sent notifications attempted", common.ErrAttr(markErr))
-				markFailed = true
-			}
+		if markErr := j.Store.Impl().MarkUserNotificationsAttempted(ctx, processedIDs); markErr != nil {
+			slog.ErrorContext(ctx, "Failed to mark sent notifications attempted", common.ErrAttr(markErr))
+			// Both updates failed. Include sent notifications in the final attempt below.
+			processedIDs = nil
 		}
 	}
 
-	processedNotifications := make(map[int32]struct{}, len(processedIDs))
-	t := struct{}{}
+	recorded := make(map[int32]struct{}, len(processedIDs))
 	for _, id := range processedIDs {
-		processedNotifications[id] = t
+		recorded[id] = struct{}{}
 	}
 
-	// Count how many notifications were attempted but not processed to allocate
-	// a slice with an accurate, non-negative capacity.
-	attemptedCount := 0
+	attemptedIDs := make([]int32, 0, max(0, len(notifications)-len(recorded)))
 	for _, n := range notifications {
-		if _, ok := processedNotifications[n.UserNotification.ID]; !ok {
-			attemptedCount++
+		id := n.UserNotification.ID
+		if _, ok := recorded[id]; !ok {
+			attemptedIDs = append(attemptedIDs, id)
 		}
 	}
 
-	attemptedNotificationIDs := make([]int32, 0, attemptedCount)
-	for _, n := range notifications {
-		_, excluded := processedNotifications[n.UserNotification.ID]
-		if !excluded || markFailed {
-			attemptedNotificationIDs = append(attemptedNotificationIDs, n.UserNotification.ID)
-		}
-	}
-
-	if err := j.Store.Impl().MarkUserNotificationsAttempted(ctx, attemptedNotificationIDs); err != nil {
+	if err := j.Store.Impl().MarkUserNotificationsAttempted(ctx, attemptedIDs); err != nil {
 		slog.ErrorContext(ctx, "Failed to update failed notifications", common.ErrAttr(err))
 	}
 }
@@ -331,121 +326,115 @@ func isValidUserNotification(un *dbgen.UserNotification) bool {
 func (j *UserEmailNotificationsJob) processNotificationsChunk(ctx context.Context,
 	tpl *preparedNotificationTemplate,
 	notifications []*dbgen.GetPendingUserNotificationsRow,
-	b *backoff.Backoff) []int32 {
+	b *backoff.Backoff) (processedIDs []int32, attempted int) {
 	replyToEmail := j.ReplyToEmail.Value()
-	processedNotificationIDs := make([]int32, 0, len(notifications))
-	lastSentCount := 0
+	processedIDs = make([]int32, 0, len(notifications))
 
-	for _, n := range notifications {
-		if currSentCount := len(processedNotificationIDs); currSentCount > lastSentCount {
-			// backoff a little not to overwhelm transactional email provider
-			select {
-			case <-ctx.Done():
-				slog.WarnContext(ctx, "Job context cancelled", common.ErrAttr(ctx.Err()))
-				return processedNotificationIDs
-			case <-time.After(b.Duration()):
-			}
-			lastSentCount = currSentCount
+	for i, n := range notifications {
+		if ctx.Err() != nil {
+			return processedIDs, i
 		}
 
 		un := &n.UserNotification
 		nlog := slog.With("notifID", un.ID, "template_id", un.TemplateID.String, "template_name", tpl.name)
 		nlog.Log(ctx, common.LevelTrace, "Processing notification", "attempts", un.ProcessingAttempts, "subject", un.Subject, "userID", un.UserID.Int32)
 
-		if !isValidUserNotification(un) {
-			nlog.WarnContext(ctx, "Skipping invalid user notification")
+		msg := j.prepareNotification(ctx, nlog, tpl, n, replyToEmail)
+		if msg == nil {
 			continue
 		}
-
-		if un.RequiresSubscription.Valid {
-			// NOTE: checking this logic in code (instead of SQL) means that we might attempt to process same notifications
-			// again and again so we rely on "processing_attempts" circuit breaker logic
-			if isActive := n.Status.Valid && j.PlanService.IsSubscriptionActive(n.Status.String); isActive != un.RequiresSubscription.Bool {
-				nlog.WarnContext(
-					ctx,
-					"Skipping user notification without matching subscription status",
-					"userID",
-					un.UserID.Int32,
-					"expected",
-					un.RequiresSubscription.Bool,
-					"actual",
-					isActive,
-					"subscID",
-					n.SubscriptionID.Int32,
-				)
-				continue
-			}
+		if ctx.Err() != nil {
+			return processedIDs, i
 		}
-
-		var data map[string]interface{}
-		if err := json.Unmarshal(un.Payload, &data); err != nil {
-			nlog.ErrorContext(ctx, "Failed to parse notification context", common.ErrAttr(err))
-			continue
-		}
-		// "common" context
-		data["CDNURL"] = j.CDNURL
-		data["PortalURL"] = j.PortalURL
-		data["CurrentYear"] = time.Now().Year()
-
-		var htmlBodyTpl bytes.Buffer
-		if tpl.htmlTemplate != nil {
-			if err := tpl.htmlTemplate.Execute(&htmlBodyTpl, data); err != nil {
-				nlog.ErrorContext(ctx, "Failed to execute HTML template with notification context", common.ErrAttr(err))
-				continue
-			}
-		}
-
-		var textBodyTpl bytes.Buffer
-		if tpl.textTemplate != nil {
-			if err := tpl.textTemplate.Execute(&textBodyTpl, data); err != nil {
-				nlog.ErrorContext(ctx, "Failed to execute Text template with notification context", common.ErrAttr(err))
-				continue
-			}
-		}
-
-		var notifEmailFrom string
-		notifReplyTo := replyToEmail
-
-		if un.EmailFrom.Valid && (len(un.EmailFrom.String) > 0) {
-			notifEmailFrom = un.EmailFrom.String
-		}
-
-		if un.ReplyToEmail.Valid {
-			notifReplyTo = un.ReplyToEmail.String
-		}
-
-		msg := &email.Message{
-			Subject:   un.Subject,
-			EmailFrom: notifEmailFrom,
-			NameFrom:  common.PrivateCaptchaTeam,
-			ReplyTo:   notifReplyTo,
-			HTMLBody:  htmlBodyTpl.String(),
-			TextBody:  textBodyTpl.String(),
-		}
-
-		if n.NotificationEmail.Valid && (len(n.NotificationEmail.String) > 0) && (j.EmailVerifier != nil) {
-			if err := j.EmailVerifier.VerifyEmail(ctx, n.NotificationEmail.String); err == nil {
-				msg.EmailTo = n.NotificationEmail.String
-			} else {
-				nlog.WarnContext(ctx, "Skipping invalid notification email", "email", n.NotificationEmail.String, common.ErrAttr(err))
-			}
-		}
-
-		if len(msg.EmailTo) == 0 {
-			msg.EmailTo = n.UserEmail
-		}
-
 		if err := j.Sender.SendEmail(ctx, msg); err != nil {
+			if errors.Is(err, ctx.Err()) {
+				return processedIDs, i
+			}
 			nlog.ErrorContext(ctx, "Failed to send notification email", common.ErrAttr(err))
 			continue
 		}
 
 		nlog.DebugContext(ctx, "Processed user notification")
+		processedIDs = append(processedIDs, un.ID)
 
-		processedNotificationIDs = append(processedNotificationIDs, un.ID)
+		// Back off after a successful send only if another notification follows.
+		if next := i + 1; next < len(notifications) {
+			select {
+			case <-ctx.Done():
+				slog.WarnContext(ctx, "Job context cancelled", common.ErrAttr(ctx.Err()))
+				return processedIDs, next
+			case <-time.After(b.Duration()):
+			}
+		}
 	}
 
-	return processedNotificationIDs
+	return processedIDs, len(notifications)
+}
+
+func (j *UserEmailNotificationsJob) prepareNotification(ctx context.Context, nlog *slog.Logger,
+	tpl *preparedNotificationTemplate, n *dbgen.GetPendingUserNotificationsRow, replyToEmail string) *email.Message {
+	un := &n.UserNotification
+	if !isValidUserNotification(un) {
+		nlog.WarnContext(ctx, "Skipping invalid user notification")
+		return nil
+	}
+
+	if un.RequiresSubscription.Valid {
+		// The attempt limit bounds retries when the subscription status doesn't match.
+		isActive := n.Status.Valid && j.PlanService.IsSubscriptionActive(n.Status.String)
+		if isActive != un.RequiresSubscription.Bool {
+			nlog.WarnContext(ctx, "Skipping user notification without matching subscription status",
+				"userID", un.UserID.Int32, "expected", un.RequiresSubscription.Bool,
+				"actual", isActive, "subscID", n.SubscriptionID.Int32)
+			return nil
+		}
+	}
+
+	var data map[string]any
+	if err := json.Unmarshal(un.Payload, &data); err != nil {
+		nlog.ErrorContext(ctx, "Failed to parse notification context", common.ErrAttr(err))
+		return nil
+	}
+	data["CDNURL"] = j.CDNURL
+	data["PortalURL"] = j.PortalURL
+	data["CurrentYear"] = time.Now().Year()
+
+	var htmlBody, textBody bytes.Buffer
+	if tpl.htmlTemplate != nil {
+		if err := tpl.htmlTemplate.Execute(&htmlBody, data); err != nil {
+			nlog.ErrorContext(ctx, "Failed to execute HTML template with notification context", common.ErrAttr(err))
+			return nil
+		}
+	}
+	if tpl.textTemplate != nil {
+		if err := tpl.textTemplate.Execute(&textBody, data); err != nil {
+			nlog.ErrorContext(ctx, "Failed to execute Text template with notification context", common.ErrAttr(err))
+			return nil
+		}
+	}
+
+	msg := &email.Message{
+		Subject:  un.Subject,
+		EmailTo:  n.UserEmail,
+		NameFrom: common.PrivateCaptchaTeam,
+		ReplyTo:  replyToEmail,
+		HTMLBody: htmlBody.String(),
+		TextBody: textBody.String(),
+	}
+	if un.EmailFrom.Valid {
+		msg.EmailFrom = un.EmailFrom.String
+	}
+	if un.ReplyToEmail.Valid {
+		msg.ReplyTo = un.ReplyToEmail.String
+	}
+	if n.NotificationEmail.Valid && n.NotificationEmail.String != "" && j.EmailVerifier != nil {
+		if err := j.EmailVerifier.VerifyEmail(ctx, n.NotificationEmail.String); err == nil {
+			msg.EmailTo = n.NotificationEmail.String
+		} else {
+			nlog.WarnContext(ctx, "Skipping invalid notification email", "email", n.NotificationEmail.String, common.ErrAttr(err))
+		}
+	}
+	return msg
 }
 
 type CleanupUserNotificationsJob struct {

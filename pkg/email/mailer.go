@@ -2,10 +2,14 @@ package email
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"log/slog"
+	"net/mail"
 	"net/url"
 	"strconv"
+	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	"github.com/go-gomail/gomail"
@@ -29,33 +33,52 @@ var (
 )
 
 func (m *Message) Valid() bool {
-	return (m != nil) &&
-		len(m.EmailTo) > 0 &&
-		(len(m.HTMLBody) > 0 || len(m.TextBody) > 0)
+	return m != nil && m.EmailTo != "" && m.hasBody()
 }
 
-func smtpDialer(smtpURL, user, pass string) (*gomail.Dialer, error) {
-	surl, err := url.Parse(smtpURL)
+func (m *Message) hasBody() bool {
+	return m.HTMLBody != "" || m.TextBody != ""
+}
+
+func (sm *simpleMailer) smtpConfig() (*smtpConfig, error) {
+	endpoint := sm.endpoint.Value()
+	username := sm.username.Value()
+	password := sm.password.Value()
+	if endpoint == "" || username == "" || password == "" {
+		return nil, ErrUnconfigured
+	}
+
+	u, err := url.Parse(endpoint)
 	if err != nil {
 		return nil, err
 	}
+	host := u.Hostname()
+	if host == "" || (u.Scheme != "smtp" && u.Scheme != "smtps") {
+		return nil, ErrUnconfigured
+	}
 
-	// Port
-	var port int
-	if i, err := strconv.Atoi(surl.Port()); err == nil {
-		port = i
-	} else if surl.Scheme == "smtp" {
-		port = 25
-	} else {
+	port := 25
+	if explicitPort := u.Port(); explicitPort != "" {
+		port, err = strconv.Atoi(explicitPort)
+		if err != nil {
+			return nil, err
+		}
+	} else if u.Scheme == "smtps" {
 		port = 465
 	}
 
-	d := gomail.NewDialer(surl.Hostname(), port, user, pass)
-	if surl.Scheme == "smtps" {
-		d.SSL = true
-	}
-
-	return d, nil
+	return &smtpConfig{
+		host:        host,
+		port:        port,
+		username:    username,
+		password:    password,
+		implicitTLS: u.Scheme == "smtps" || port == 465,
+		tlsConfig: &tls.Config{
+			ServerName: host,
+			RootCAs:    sm.rootCAs,
+		},
+		timeout: sm.timeout,
+	}, nil
 }
 
 func NewMailSender(cfg common.ConfigStore) *simpleMailer {
@@ -73,6 +96,7 @@ func NewMailSenderEx(endpoint, username, password, emailFrom common.ConfigItem) 
 		username:  username,
 		password:  password,
 		emailFrom: emailFrom,
+		timeout:   smtpTimeout,
 	}
 }
 
@@ -85,6 +109,8 @@ type simpleMailer struct {
 	username  common.ConfigItem
 	password  common.ConfigItem
 	emailFrom common.ConfigItem
+	rootCAs   *x509.CertPool
+	timeout   time.Duration
 }
 
 var _ Sender = (*simpleMailer)(nil)
@@ -93,18 +119,17 @@ func (sm *simpleMailer) SendEmail(ctx context.Context, msg *Message) error {
 	if !msg.Valid() {
 		return ErrInvalidMessage
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
-	endpoint := sm.endpoint.Value()
-	username := sm.username.Value()
-	password := sm.password.Value()
-
-	if (len(endpoint) == 0) || (len(username) == 0) || (len(password) == 0) {
-		return ErrUnconfigured
+	cfg, err := sm.smtpConfig()
+	if err != nil {
+		return err
 	}
 
 	m := gomail.NewMessage()
 
-	m.SetAddressHeader("To", msg.EmailTo, msg.NameTo)
 	emailFrom := msg.EmailFrom
 	if len(emailFrom) == 0 {
 		emailFrom = sm.emailFrom.Value()
@@ -113,34 +138,33 @@ func (sm *simpleMailer) SendEmail(ctx context.Context, msg *Message) error {
 		return ErrUnconfigured
 	}
 	m.SetAddressHeader("From", emailFrom, msg.NameFrom)
-	m.SetHeader("Subject", msg.Subject)
-	if len(msg.ReplyTo) > 0 {
-		m.SetHeader("Reply-To", msg.ReplyTo)
-
+	m.SetAddressHeader("To", msg.EmailTo, msg.NameTo)
+	// Derive the SMTP envelope from the same formatted addresses as gomail.
+	from, err := mail.ParseAddress(m.GetHeader("From")[0])
+	if err != nil {
+		return err
 	}
-	//m.SetHeader("X-Mailer", xMailer)
-
-	hasBody := false
-	if len(msg.TextBody) > 0 {
-		m.SetBody("text/plain", msg.TextBody)
-		hasBody = true
-	}
-	if len(msg.HTMLBody) > 0 {
-		m.AddAlternative("text/html", msg.HTMLBody)
-		hasBody = true
-	}
-	if !hasBody {
-		return ErrNoEmailBody
-	}
-
-	dialer, err := smtpDialer(endpoint, username, password)
+	to, err := mail.ParseAddress(m.GetHeader("To")[0])
 	if err != nil {
 		return err
 	}
 
-	err = dialer.DialAndSend(m)
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to send an email", "email", msg.EmailTo, "host", dialer.Host, "port", dialer.Port,
+	if !msg.hasBody() {
+		return ErrNoEmailBody
+	}
+	m.SetHeader("Subject", msg.Subject)
+	if msg.ReplyTo != "" {
+		m.SetHeader("Reply-To", msg.ReplyTo)
+	}
+	if msg.TextBody != "" {
+		m.SetBody("text/plain", msg.TextBody)
+	}
+	if msg.HTMLBody != "" {
+		m.AddAlternative("text/html", msg.HTMLBody)
+	}
+
+	if err := cfg.send(ctx, from.Address, to.Address, m); err != nil {
+		slog.ErrorContext(ctx, "Failed to send an email", "email", msg.EmailTo, "host", cfg.host, "port", cfg.port,
 			common.ErrAttr(err))
 		return err
 	}

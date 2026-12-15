@@ -369,20 +369,23 @@ func (s *Server) setupWithPrefix(rg *common.RouteGenerator, security alice.Const
 	rg.Handle(rg.Get(common.ErrorEndpoint, arg(common.ParamCode)), public, http.HandlerFunc(s.error))
 	rg.Handle(rg.Get(common.ExpiredEndpoint), public, http.HandlerFunc(s.expired))
 
-	// openWrite is protected by captcha, other "write" handlers are protected by CSRF token / auth
-	// larger write timeout is mostly due to emails / external APIs
-	publicWriteTimeout := common.SoftTimeoutHandler(5 * time.Second)
-	openWrite := public.Append(s.Maintenance, defaultMaxBytesHandler, publicWriteTimeout)
-	csrfEmail := openWrite.Append(s.csrf(s.csrfPendingEmailAuthorityKeyFunc))
+	publicWrite := public.Append(s.Maintenance, defaultMaxBytesHandler)
+	openWrite := publicWrite.Append(common.SoftTimeoutHandler(5 * time.Second))
 	pendingChallenge := openWrite.Append(s.csrfPendingChallenge)
+
+	// Allow for the 10s SMTP timeout plus challenge setup and writing the response.
+	emailWrite := alice.New(common.WriteDeadlineExtender(15 * time.Second)).Extend(publicWrite).
+		Append(common.SoftTimeoutHandler(12 * time.Second))
+	csrfEmail := emailWrite.Append(s.csrf(s.csrfPendingEmailAuthorityKeyFunc))
+
 	internalTimeout := common.HardTimeoutHandler(10 * time.Second)
 	privateWrite := s.MiddlewarePrivateWrite(public, internalTimeout)
 	privateRead := s.MiddlewarePrivateRead(public, internalTimeout)
 	privateReadWithTip := privateRead.Append(TipMiddleware)
 
 	rg.Handle(rg.Post(common.LogoutEndpoint), privateWrite, http.HandlerFunc(s.logout))
-	rg.Handle(rg.Post(common.LoginEndpoint), openWrite, http.HandlerFunc(s.postLogin))
-	rg.Handle(rg.Post(common.RegisterEndpoint), openWrite, http.HandlerFunc(s.postRegister))
+	rg.Handle(rg.Post(common.LoginEndpoint), emailWrite, http.HandlerFunc(s.postLogin))
+	rg.Handle(rg.Post(common.RegisterEndpoint), emailWrite, http.HandlerFunc(s.postRegister))
 	rg.Handle(rg.Post(common.TwoFactorEndpoint), pendingChallenge, http.HandlerFunc(s.postTwoFactor))
 	rg.Handle(rg.Post(common.ResendEndpoint), csrfEmail, http.HandlerFunc(s.resend2fa))
 	rg.Handle(rg.Get(common.OrgEndpoint, common.NewEndpoint), privateReadWithTip, s.Handler(s.getNewOrg))

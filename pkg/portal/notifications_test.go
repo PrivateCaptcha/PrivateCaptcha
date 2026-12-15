@@ -3,6 +3,7 @@ package portal
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -108,6 +109,88 @@ func TestUserNotificationsJob(t *testing.T) {
 
 	if sender.Count != 1 {
 		t.Errorf("Unexpected number of sent emails: %v", sender.Count)
+	}
+}
+
+type cancelingSender struct {
+	cancel context.CancelFunc
+	calls  int
+}
+
+func (s *cancelingSender) SendEmail(ctx context.Context, msg *email.Message) error {
+	s.calls++
+	switch msg.Subject {
+	case "rejected":
+		return errFromFailingSender
+	case "interrupted":
+		s.cancel()
+		return ctx.Err()
+	default:
+		return nil
+	}
+}
+
+func TestUserNotificationsJobCancellation(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	t.Parallel()
+	ctx := common.TraceContext(t.Context(), t.Name())
+	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := time.Now().UTC().Add(-10 * time.Minute)
+	for i, subject := range []string{"rejected", "accepted", "interrupted", "untouched"} {
+		_, err := store.Impl().CreateUserNotification(ctx, &common.ScheduledNotification{
+			UserID:       user.ID,
+			ReferenceID:  subject,
+			Subject:      subject,
+			TemplateHash: email.TwoFactorEmailTemplate.Hash(),
+			Data:         map[string]int{},
+			DateTime:     start.Add(time.Duration(i) * time.Minute),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	jobCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	sender := &cancelingSender{cancel: cancel}
+	job := &maintenance.UserEmailNotificationsJob{
+		RunInterval:  time.Hour,
+		Store:        store,
+		Templates:    email.Templates(),
+		Sender:       sender,
+		ChunkSize:    100,
+		MaxAttempts:  5,
+		ReplyToEmail: config.NewStaticValue(common.ReplyToEmailKey, "reply@example.com"),
+		UserIDs:      map[int32]struct{}{user.ID: {}},
+	}
+	if err := job.RunOnce(jobCtx, job.NewParams()); !errors.Is(err, context.Canceled) {
+		t.Errorf("expected job cancellation, got %v", err)
+	}
+	if sender.calls != 3 {
+		t.Errorf("expected to stop at the interrupted message, got %d calls", sender.calls)
+	}
+
+	pending, err := store.Impl().RetrievePendingUserNotifications(ctx, start.Add(-time.Minute), job.ChunkSize, job.MaxAttempts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attempts := make(map[string]int32)
+	for _, row := range pending {
+		n := row.UserNotification
+		if n.UserID.Int32 == user.ID {
+			attempts[n.Subject] = n.ProcessingAttempts
+		}
+	}
+	want := map[string]int32{"rejected": 1, "interrupted": 0, "untouched": 0}
+	if !maps.Equal(attempts, want) {
+		t.Errorf("pending notification attempts = %v, want %v", attempts, want)
 	}
 }
 
