@@ -1,8 +1,8 @@
-# github.com/ClickHouse/ch-go v0.75.0
+# github.com/ClickHouse/ch-go v0.76.0
 ## explicit; go 1.26.0
 github.com/ClickHouse/ch-go/compress
 github.com/ClickHouse/ch-go/proto
-# github.com/ClickHouse/clickhouse-go/v2 v2.51.0
+# github.com/ClickHouse/clickhouse-go/v2 v2.52.0
 ## explicit; go 1.26.0
 github.com/ClickHouse/clickhouse-go/v2
 github.com/ClickHouse/clickhouse-go/v2/ext
@@ -18,7 +18,7 @@ github.com/ClickHouse/clickhouse-go/v2/resources
 # github.com/PuerkitoBio/goquery v1.14.0
 ## explicit; go 1.26.0
 github.com/PuerkitoBio/goquery
-# github.com/andybalholm/brotli v1.2.7
+# github.com/andybalholm/brotli v1.3.0
 ## explicit; go 1.22
 github.com/andybalholm/brotli
 github.com/andybalholm/brotli/matchfinder
@@ -111,7 +111,7 @@ github.com/jpillora/backoff
 # github.com/justinas/alice v1.2.0
 ## explicit; go 1.12
 github.com/justinas/alice
-# github.com/klauspost/compress v1.20.3
+# github.com/klauspost/compress v1.20.4
 ## explicit; go 1.25
 github.com/klauspost/compress
 github.com/klauspost/compress/fse
