@@ -63,8 +63,15 @@
             {{ template "key.html" (dict "Params" $key "Const" $.Const) }}
             {{ end }}
         </ul>
-        <div id="inactive-api-keys">
-            {{ template "history.html" . }}
-        </div>
+        {{ if .Params.ExpiredKeys }}
+        <section id="expired-api-keys" class="mt-8">
+            <h3 class="pc-section-heading border-b border-dashed border-pc-grey-250 pb-5">Recently expired API keys</h3>
+            <ul class="divide-y divide-dashed divide-pc-grey-250">
+                {{ range $key := .Params.ExpiredKeys }}
+                {{ template "key.html" (dict "Params" $key "Const" $.Const) }}
+                {{ end }}
+            </ul>
+        </section>
+        {{ end }}
     </div>
 </main>

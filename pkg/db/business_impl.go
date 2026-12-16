@@ -3032,7 +3032,7 @@ func (impl *BusinessStoreImpl) RetrieveUserAPIKeys(ctx context.Context, userID i
 	return keys, err
 }
 
-func (impl *BusinessStoreImpl) RetrieveUserInactiveAPIKeys(ctx context.Context, userID, limit int32) ([]*dbgen.GetUserInactiveAPIKeysRow, error) {
+func (impl *BusinessStoreImpl) RetrieveUserExpiredAPIKeys(ctx context.Context, userID, limit int32) ([]*dbgen.GetUserExpiredAPIKeysRow, error) {
 	if limit <= 0 {
 		return nil, nil
 	}
@@ -3040,7 +3040,7 @@ func (impl *BusinessStoreImpl) RetrieveUserInactiveAPIKeys(ctx context.Context, 
 		return nil, ErrMaintenance
 	}
 
-	return impl.querier.GetUserInactiveAPIKeys(ctx, &dbgen.GetUserInactiveAPIKeysParams{
+	return impl.querier.GetUserExpiredAPIKeys(ctx, &dbgen.GetUserExpiredAPIKeysParams{
 		UserID:  userID,
 		MaxKeys: limit,
 	})
@@ -3206,6 +3206,24 @@ func (impl *BusinessStoreImpl) DeleteAPIKey(ctx context.Context, user *dbgen.Use
 	auditEvent := newAPIKeyAuditLogEvent(user, key, common.AuditLogActionDelete, "")
 
 	return auditEvent, nil
+}
+
+func (impl *BusinessStoreImpl) DeleteExpiredAPIKeys(ctx context.Context, before time.Time) error {
+	if impl.querier == nil {
+		return ErrMaintenance
+	}
+
+	externalIDs, err := impl.querier.DeleteExpiredAPIKeys(ctx, Timestampz(before))
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to delete expired API keys", common.ErrAttr(err))
+		return err
+	}
+
+	for _, externalID := range externalIDs {
+		_ = impl.cache.Delete(ctx, APIKeyCacheKey(UUIDToSecret(externalID)))
+	}
+	slog.Log(ctx, common.LevelTrace, "Deleted expired API keys", "affected", len(externalIDs))
+	return nil
 }
 
 func (impl *BusinessStoreImpl) UpdateAPIKeysLastUsedAt(ctx context.Context, apiKeyIDs []int32) error {

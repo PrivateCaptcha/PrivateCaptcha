@@ -95,6 +95,30 @@ func (q *Queries) DeleteAPIKey(ctx context.Context, arg *DeleteAPIKeyParams) (*A
 	return &i, err
 }
 
+const deleteExpiredAPIKeys = `-- name: DeleteExpiredAPIKeys :many
+DELETE FROM backend.apikeys WHERE expires_at < $1 RETURNING external_id
+`
+
+func (q *Queries) DeleteExpiredAPIKeys(ctx context.Context, expiresAt pgtype.Timestamptz) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, deleteExpiredAPIKeys, expiresAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var external_id pgtype.UUID
+		if err := rows.Scan(&external_id); err != nil {
+			return nil, err
+		}
+		items = append(items, external_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const deleteUserAPIKeys = `-- name: DeleteUserAPIKeys :many
 DELETE FROM backend.apikeys WHERE user_id = $1 RETURNING external_id
 `
@@ -221,47 +245,38 @@ func (q *Queries) GetUserAPIKeys(ctx context.Context, userID pgtype.Int4) ([]*AP
 	return items, nil
 }
 
-const getUserInactiveAPIKeys = `-- name: GetUserInactiveAPIKeys :many
-SELECT id, name, scope, readonly, org_id, last_used_at,
-       (CASE WHEN enabled IS NOT TRUE THEN updated_at ELSE expires_at END)::timestamptz AS inactive_at,
-       (enabled IS NOT TRUE)::boolean AS revoked
+const getUserExpiredAPIKeys = `-- name: GetUserExpiredAPIKeys :many
+SELECT id, name, scope, readonly, org_id, last_used_at, expires_at
 FROM backend.apikeys
-WHERE user_id = $2::int AND (enabled IS NOT TRUE OR expires_at <= NOW() OR expires_at IS NULL)
-UNION ALL
-SELECT (data->>'id')::int, (data->>'name')::varchar, COALESCE(data->>'scope', 'puzzle')::backend.apikey_scope,
-       COALESCE((data->>'readonly')::boolean, FALSE), (data->>'org_id')::int, (data->>'last_used_at')::timestamptz,
-       deleted_at, TRUE
-FROM backend.deleted_records
-WHERE table_name = 'apikeys' AND data->>'user_id' = $2::int::text
-ORDER BY inactive_at DESC NULLS LAST, id DESC
-LIMIT $1::int
+WHERE user_id = $1::int AND expires_at <= NOW()
+ORDER BY expires_at DESC, id DESC
+LIMIT $2::int
 `
 
-type GetUserInactiveAPIKeysParams struct {
-	MaxKeys int32 `db:"max_keys" json:"max_keys"`
+type GetUserExpiredAPIKeysParams struct {
 	UserID  int32 `db:"user_id" json:"user_id"`
+	MaxKeys int32 `db:"max_keys" json:"max_keys"`
 }
 
-type GetUserInactiveAPIKeysRow struct {
+type GetUserExpiredAPIKeysRow struct {
 	ID         int32              `db:"id" json:"id"`
 	Name       string             `db:"name" json:"name"`
 	Scope      ApiKeyScope        `db:"scope" json:"scope"`
 	OrgID      pgtype.Int4        `db:"org_id" json:"org_id"`
 	LastUsedAt pgtype.Timestamptz `db:"last_used_at" json:"last_used_at"`
-	InactiveAt pgtype.Timestamptz `db:"inactive_at" json:"inactive_at"`
+	ExpiresAt  pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
 	Readonly   bool               `db:"readonly" json:"readonly"`
-	Revoked    bool               `db:"revoked" json:"revoked"`
 }
 
-func (q *Queries) GetUserInactiveAPIKeys(ctx context.Context, arg *GetUserInactiveAPIKeysParams) ([]*GetUserInactiveAPIKeysRow, error) {
-	rows, err := q.db.Query(ctx, getUserInactiveAPIKeys, arg.MaxKeys, arg.UserID)
+func (q *Queries) GetUserExpiredAPIKeys(ctx context.Context, arg *GetUserExpiredAPIKeysParams) ([]*GetUserExpiredAPIKeysRow, error) {
+	rows, err := q.db.Query(ctx, getUserExpiredAPIKeys, arg.UserID, arg.MaxKeys)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []*GetUserInactiveAPIKeysRow
+	var items []*GetUserExpiredAPIKeysRow
 	for rows.Next() {
-		var i GetUserInactiveAPIKeysRow
+		var i GetUserExpiredAPIKeysRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
@@ -269,8 +284,7 @@ func (q *Queries) GetUserInactiveAPIKeys(ctx context.Context, arg *GetUserInacti
 			&i.Readonly,
 			&i.OrgID,
 			&i.LastUsedAt,
-			&i.InactiveAt,
-			&i.Revoked,
+			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
 		}

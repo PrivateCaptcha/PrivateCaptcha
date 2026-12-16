@@ -4,19 +4,11 @@ SELECT * FROM backend.apikeys WHERE external_id = $1;
 -- name: GetUserAPIKeys :many
 SELECT * FROM backend.apikeys WHERE user_id = $1 AND enabled IS TRUE AND expires_at > NOW();
 
--- name: GetUserInactiveAPIKeys :many
-SELECT id, name, scope, readonly, org_id, last_used_at,
-       (CASE WHEN enabled IS NOT TRUE THEN updated_at ELSE expires_at END)::timestamptz AS inactive_at,
-       (enabled IS NOT TRUE)::boolean AS revoked
+-- name: GetUserExpiredAPIKeys :many
+SELECT id, name, scope, readonly, org_id, last_used_at, expires_at
 FROM backend.apikeys
-WHERE user_id = sqlc.arg(user_id)::int AND (enabled IS NOT TRUE OR expires_at <= NOW() OR expires_at IS NULL)
-UNION ALL
-SELECT (data->>'id')::int, (data->>'name')::varchar, COALESCE(data->>'scope', 'puzzle')::backend.apikey_scope,
-       COALESCE((data->>'readonly')::boolean, FALSE), (data->>'org_id')::int, (data->>'last_used_at')::timestamptz,
-       deleted_at, TRUE
-FROM backend.deleted_records
-WHERE table_name = 'apikeys' AND data->>'user_id' = sqlc.arg(user_id)::int::text
-ORDER BY inactive_at DESC NULLS LAST, id DESC
+WHERE user_id = sqlc.arg(user_id)::int AND expires_at <= NOW()
+ORDER BY expires_at DESC, id DESC
 LIMIT sqlc.arg(max_keys)::int;
 
 -- name: GetUserAPIKeyByName :one
@@ -36,6 +28,9 @@ DELETE FROM backend.apikeys WHERE user_id = $1 RETURNING external_id;
 
 -- name: DeleteAPIKey :one
 DELETE FROM backend.apikeys WHERE id=$1 AND user_id = $2 RETURNING *;
+
+-- name: DeleteExpiredAPIKeys :many
+DELETE FROM backend.apikeys WHERE expires_at < $1 RETURNING external_id;
 
 -- name: UpdateAPIKeysLastUsedAt :execrows
 UPDATE backend.apikeys SET last_used_at = NOW() WHERE id = ANY($1::int[]);

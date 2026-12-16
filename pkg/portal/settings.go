@@ -31,11 +31,10 @@ const (
 	// Other templates
 	settingsGeneralFormTemplate       = "settings-general/form.html"
 	settingsAPIKeysContentTemplate    = "settings-apikeys/content.html"
-	settingsAPIKeysHistoryUpdate      = "settings-apikeys/history-update.html"
 	apiKeyRowTemplate                 = "settings-apikeys/key.html"
 	settingsNotificationsFormTemplate = "settings-notifications/form.html"
 
-	recentInactiveAPIKeysLimit = 5
+	recentExpiredAPIKeysLimit = 5
 
 	// notifications
 	apiKeyExpirationNotificationDays = 14
@@ -129,19 +128,18 @@ type userAPIKey struct {
 	NeverExpires      bool
 	ReadOnly          bool
 	LastUsedAt        string
-	InactiveStatus    string
-	InactiveAt        string
+	Expired           bool
 }
 
 type settingsAPIKeysRenderContext struct {
 	SettingsCommonRenderContext
-	Name         string
-	NameError    string
-	OrgError     string
-	Keys         []*userAPIKey
-	InactiveKeys []*userAPIKey
-	Orgs         []*UserOrg
-	CreateOpen   bool
+	Name        string
+	NameError   string
+	OrgError    string
+	Keys        []*userAPIKey
+	ExpiredKeys []*userAPIKey
+	Orgs        []*UserOrg
+	CreateOpen  bool
 }
 
 type settingsNotificationsRenderContext struct {
@@ -551,18 +549,18 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 		commonCtx.ErrorMessage = "Could not load API keys."
 	}
 
-	inactiveKeys, err := s.Store.Impl().RetrieveUserInactiveAPIKeys(ctx, user.ID, recentInactiveAPIKeysLimit)
+	expiredKeys, err := s.Store.Impl().RetrieveUserExpiredAPIKeys(ctx, user.ID, recentExpiredAPIKeysLimit)
 	if err != nil {
-		slog.ErrorContext(ctx, "Failed to retrieve inactive API keys", common.ErrAttr(err))
+		slog.ErrorContext(ctx, "Failed to retrieve expired API keys", common.ErrAttr(err))
 		if commonCtx.ErrorMessage == "" {
-			commonCtx.ErrorMessage = "Could not load recent API key history."
+			commonCtx.ErrorMessage = "Could not load recently expired API keys."
 		}
 	}
 
 	renderCtx := &settingsAPIKeysRenderContext{
 		SettingsCommonRenderContext: commonCtx,
 		Keys:                        make([]*userAPIKey, 0, len(keys)),
-		InactiveKeys:                make([]*userAPIKey, 0, len(inactiveKeys)),
+		ExpiredKeys:                 make([]*userAPIKey, 0, len(expiredKeys)),
 	}
 
 	var orgNames map[int32]string
@@ -574,27 +572,23 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 		}
 	}
 
-	inactiveIDs := make(map[int32]bool, len(inactiveKeys))
-	for _, key := range inactiveKeys {
-		inactiveIDs[key.ID] = true
-		status := "Expired"
-		if key.Revoked {
-			status = "Revoked"
-		}
-		renderCtx.InactiveKeys = append(renderCtx.InactiveKeys, &userAPIKey{
-			Name:           key.Name,
-			Scope:          apiKeyScopeName(key.Scope),
-			ReadOnly:       key.Readonly,
-			OrgName:        orgNames[key.OrgID.Int32],
-			LastUsedAt:     formatAPIKeyDate(key.LastUsedAt),
-			InactiveStatus: status,
-			InactiveAt:     formatAPIKeyDate(key.InactiveAt),
+	expiredIDs := make(map[int32]bool, len(expiredKeys))
+	for _, key := range expiredKeys {
+		expiredIDs[key.ID] = true
+		renderCtx.ExpiredKeys = append(renderCtx.ExpiredKeys, &userAPIKey{
+			Name:       key.Name,
+			Scope:      apiKeyScopeName(key.Scope),
+			ReadOnly:   key.Readonly,
+			OrgName:    orgNames[key.OrgID.Int32],
+			LastUsedAt: formatAPIKeyDate(key.LastUsedAt),
+			Expired:    true,
+			ExpiresAt:  formatAPIKeyDate(key.ExpiresAt),
 		})
 	}
 
 	now := time.Now().UTC()
 	for _, key := range keys {
-		if inactiveIDs[key.ID] || !key.Enabled.Bool || !key.ExpiresAt.Valid || !key.ExpiresAt.Time.After(now) {
+		if expiredIDs[key.ID] || !key.Enabled.Bool || !key.ExpiresAt.Valid || !key.ExpiresAt.Time.After(now) {
 			continue
 		}
 		userKey := apiKeyToUserAPIKey(key, now, s.IDHasher)
@@ -950,7 +944,7 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 		return s.deleteAPIKeyExpiryNotifications(bctx, user, keyID)
 	})
 
-	s.render(w, r, settingsAPIKeysHistoryUpdate, s.createAPIKeysSettingsModel(ctx, user), false)
+	w.WriteHeader(http.StatusOK)
 }
 
 func (s *Server) deleteAPIKeyExpiryNotifications(ctx context.Context, user *dbgen.User, keyID int32) error {

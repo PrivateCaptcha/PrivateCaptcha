@@ -16,6 +16,7 @@ const (
 	maxSoftDeletedProperties    = 30
 	maxSoftDeletedOrganizations = 30
 	maxSoftDeletedUsers         = 30
+	defaultExpiredAPIKeyAge     = 90 * 24 * time.Hour
 )
 
 type GarbageCollectDataJob struct {
@@ -48,12 +49,14 @@ func (j *GarbageCollectDataJob) Trigger() <-chan struct{} {
 }
 
 type GarbageCollectDataParams struct {
-	Age time.Duration `json:"age"`
+	Age              time.Duration `json:"age"`
+	ExpiredAPIKeyAge time.Duration `json:"expired_api_key_age"`
 }
 
 func (j *GarbageCollectDataJob) NewParams() any {
 	return &GarbageCollectDataParams{
-		Age: j.Age,
+		Age:              j.Age,
+		ExpiredAPIKeyAge: defaultExpiredAPIKeyAge,
 	}
 }
 
@@ -129,7 +132,8 @@ func (j *GarbageCollectDataJob) RunOnce(ctx context.Context, params any) error {
 		p = j.NewParams().(*GarbageCollectDataParams)
 	}
 
-	before := time.Now().UTC().Add(-p.Age)
+	now := time.Now().UTC()
+	before := now.Add(-p.Age)
 	if j.GradualDataCleanup != nil && config.AsBool(j.GradualDataCleanup) {
 		if err := j.purgeForms(ctx, before); err != nil {
 			return err
@@ -144,7 +148,15 @@ func (j *GarbageCollectDataJob) RunOnce(ctx context.Context, params any) error {
 		}
 	}
 
-	return j.purgeUsers(ctx, before)
+	if err := j.purgeUsers(ctx, before); err != nil {
+		return err
+	}
+
+	apiKeyAge := p.ExpiredAPIKeyAge
+	if apiKeyAge <= 0 {
+		apiKeyAge = defaultExpiredAPIKeyAge
+	}
+	return j.BusinessDB.Impl().DeleteExpiredAPIKeys(ctx, now.Add(-apiKeyAge))
 }
 
 type ExpireInternalTrialsJob struct {
