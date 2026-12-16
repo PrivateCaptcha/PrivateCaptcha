@@ -1,3 +1,5 @@
 reviews:
   path_filters:
     - "!vendor/**"
+  auto_review:
+    drafts: true
