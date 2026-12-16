@@ -334,9 +334,49 @@ func TestGetAPIKeysSettings(t *testing.T) {
 	}
 
 	ctx := common.TraceContext(t.Context(), t.Name())
-	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
 	if err != nil {
 		t.Fatalf("Failed to create account: %v", err)
+	}
+
+	now := time.Now().UTC()
+	for i := 1; i <= 5; i++ {
+		params := tests.CreateNewPuzzleAPIKeyParams(fmt.Sprintf("Expired %d", i), now, 24*time.Hour, 10.0)
+		params.ExpiresAt = db.Timestampz(now.Add(-time.Duration(i) * time.Hour))
+		if _, _, err := store.Impl().CreateAPIKey(ctx, user, params); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := store.Impl().CreateAPIKey(ctx, user, tests.CreateNewPuzzleAPIKeyParams("Active", now, 24*time.Hour, 10.0)); err != nil {
+		t.Fatal(err)
+	}
+
+	params := tests.CreateNewPuzzleAPIKeyParams("Revoked", now, 24*time.Hour, 10.0)
+	params.Scope = dbgen.ApiKeyScopePortal
+	params.Readonly = true
+	params.OrgID = db.Int(org.ID)
+	revoked, _, err := store.Impl().CreateAPIKey(ctx, user, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().DeleteAPIKey(ctx, user, revoked.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	otherUser, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Other", testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey := tests.CreateNewPuzzleAPIKeyParams("Other user's key", now.Add(-2*time.Hour), time.Hour, 10.0)
+	if _, _, err := store.Impl().CreateAPIKey(ctx, otherUser, otherKey); err != nil {
+		t.Fatal(err)
+	}
+	otherRevoked, _, err := store.Impl().CreateAPIKey(ctx, otherUser, tests.CreateNewPuzzleAPIKeyParams("Other revoked key", now, time.Hour, 10.0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().DeleteAPIKey(ctx, otherUser, otherRevoked.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	srv := http.NewServeMux()
@@ -366,8 +406,31 @@ func TestGetAPIKeysSettings(t *testing.T) {
 		t.Fatalf("Expected Model to be *settingsAPIKeysRenderContext, got %T", viewModel.Model)
 	}
 
-	if renderCtx.Keys == nil {
-		t.Error("Expected Keys to be initialized (even if empty)")
+	if len(renderCtx.Keys) != 1 || renderCtx.Keys[0].Name != "Active" {
+		t.Errorf("Expected only the active key, got %+v", renderCtx.Keys)
+	}
+	wantNames := []string{"Revoked", "Expired 1", "Expired 2", "Expired 3", "Expired 4"}
+	if len(renderCtx.InactiveKeys) != len(wantNames) {
+		t.Fatalf("Expected %d inactive keys, got %d", len(wantNames), len(renderCtx.InactiveKeys))
+	}
+	for i, key := range renderCtx.InactiveKeys {
+		if key.Name != wantNames[i] || key.ID != "" || key.Secret != "" {
+			t.Errorf("Expected read-only history for key %q, got %+v", wantNames[i], key)
+		}
+	}
+	if key := renderCtx.InactiveKeys[0]; key.InactiveStatus != "Revoked" || key.Scope != apiKeyScopePortal || !key.ReadOnly || key.OrgName != org.Name {
+		t.Errorf("Expected revocation status and tags, got %+v", key)
+	}
+	if key := renderCtx.InactiveKeys[1]; key.InactiveStatus != "Expired" {
+		t.Errorf("Expected expiration status, got %+v", key)
+	}
+
+	limited, err := store.Impl().RetrieveUserInactiveAPIKeys(ctx, user.ID, 2)
+	if err != nil || len(limited) != 2 || !limited[0].Revoked || limited[1].Name != "Expired 1" {
+		t.Errorf("Expected the two newest inactive keys, got %+v (error: %v)", limited, err)
+	}
+	if keys, err := store.Impl().RetrieveUserInactiveAPIKeys(ctx, user.ID, 0); err != nil || len(keys) != 0 {
+		t.Errorf("Expected no inactive keys with a zero limit, got %+v (error: %v)", keys, err)
 	}
 
 	if len(viewModel.AuditEvents) == 0 {

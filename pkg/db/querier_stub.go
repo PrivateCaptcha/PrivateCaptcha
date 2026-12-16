@@ -298,6 +298,9 @@ func (s *QuerierStub) GetUserByEmail(ctx context.Context, lower string) (*dbgen.
 func (s *QuerierStub) GetUserByID(ctx context.Context, id int32) (*dbgen.User, error) {
 	return nil, s.Error
 }
+func (s *QuerierStub) GetUserInactiveAPIKeys(ctx context.Context, arg *dbgen.GetUserInactiveAPIKeysParams) ([]*dbgen.GetUserInactiveAPIKeysRow, error) {
+	return nil, s.Error
+}
 func (s *QuerierStub) GetUserOrganizations(ctx context.Context, userID pgtype.Int4) ([]*dbgen.GetUserOrganizationsRow, error) {
 	return nil, s.Error
 }

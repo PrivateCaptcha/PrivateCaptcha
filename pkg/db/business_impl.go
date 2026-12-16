@@ -3032,6 +3032,20 @@ func (impl *BusinessStoreImpl) RetrieveUserAPIKeys(ctx context.Context, userID i
 	return keys, err
 }
 
+func (impl *BusinessStoreImpl) RetrieveUserInactiveAPIKeys(ctx context.Context, userID, limit int32) ([]*dbgen.GetUserInactiveAPIKeysRow, error) {
+	if limit <= 0 {
+		return nil, nil
+	}
+	if impl.querier == nil {
+		return nil, ErrMaintenance
+	}
+
+	return impl.querier.GetUserInactiveAPIKeys(ctx, &dbgen.GetUserInactiveAPIKeysParams{
+		UserID:  userID,
+		MaxKeys: limit,
+	})
+}
+
 // GetCachedOnboardingAPIKeyEligibility checks for existing activity without loading cold caches.
 // propertyID is zero before creation; afterward only the wizard's new property may be present.
 func (impl *BusinessStoreImpl) GetCachedOnboardingAPIKeyEligibility(ctx context.Context, userID, orgID, propertyID int32) bool {

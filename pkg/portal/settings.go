@@ -31,8 +31,11 @@ const (
 	// Other templates
 	settingsGeneralFormTemplate       = "settings-general/form.html"
 	settingsAPIKeysContentTemplate    = "settings-apikeys/content.html"
+	settingsAPIKeysHistoryUpdate      = "settings-apikeys/history-update.html"
 	apiKeyRowTemplate                 = "settings-apikeys/key.html"
 	settingsNotificationsFormTemplate = "settings-notifications/form.html"
+
+	recentInactiveAPIKeysLimit = 5
 
 	// notifications
 	apiKeyExpirationNotificationDays = 14
@@ -126,16 +129,19 @@ type userAPIKey struct {
 	NeverExpires      bool
 	ReadOnly          bool
 	LastUsedAt        string
+	InactiveStatus    string
+	InactiveAt        string
 }
 
 type settingsAPIKeysRenderContext struct {
 	SettingsCommonRenderContext
-	Name       string
-	NameError  string
-	OrgError   string
-	Keys       []*userAPIKey
-	Orgs       []*UserOrg
-	CreateOpen bool
+	Name         string
+	NameError    string
+	OrgError     string
+	Keys         []*userAPIKey
+	InactiveKeys []*userAPIKey
+	Orgs         []*UserOrg
+	CreateOpen   bool
 }
 
 type settingsNotificationsRenderContext struct {
@@ -145,6 +151,24 @@ type settingsNotificationsRenderContext struct {
 	EmailError    string
 	WeeklyReport  bool
 	MonthlyReport bool
+}
+
+func apiKeyScopeName(scope dbgen.ApiKeyScope) string {
+	switch scope {
+	case dbgen.ApiKeyScopePortal:
+		return apiKeyScopePortal
+	case dbgen.ApiKeyScopePuzzle:
+		return apiKeyScopePuzzle
+	default:
+		return ""
+	}
+}
+
+func formatAPIKeyDate(date pgtype.Timestamptz) string {
+	if !date.Valid {
+		return ""
+	}
+	return date.Time.Format("02 Jan 2006")
 }
 
 func apiKeyToUserAPIKey(key *dbgen.APIKey, tnow time.Time, hasher common.IdentifierHasher) *userAPIKey {
@@ -161,25 +185,10 @@ func apiKeyToUserAPIKey(key *dbgen.APIKey, tnow time.Time, hasher common.Identif
 	periodsPerMinute := float64(time.Minute) / period
 	requestsPerMinute := capacity * periodsPerMinute
 
-	var scope string
-	switch key.Scope {
-	case dbgen.ApiKeyScopePortal:
-		scope = apiKeyScopePortal
-	case dbgen.ApiKeyScopePuzzle:
-		scope = apiKeyScopePuzzle
-	}
-
-	var lastUsedAt string
-	if key.LastUsedAt.Valid {
-		lastUsedAt = key.LastUsedAt.Time.Format("02 Jan 2006")
-	}
-
 	neverExpires := isAPIKeyNeverExpires(key.Period)
-	var expiresAt string
+	expiresAt := formatAPIKeyDate(key.ExpiresAt)
 	if neverExpires {
 		expiresAt = "Never"
-	} else {
-		expiresAt = key.ExpiresAt.Time.Format("02 Jan 2006")
 	}
 
 	return &userAPIKey{
@@ -189,20 +198,10 @@ func apiKeyToUserAPIKey(key *dbgen.APIKey, tnow time.Time, hasher common.Identif
 		ExpiresSoon:       !neverExpires && key.ExpiresAt.Time.Sub(tnow) <= apiKeyExpirationNotificationDays*24*time.Hour,
 		NeverExpires:      neverExpires,
 		RequestsPerMinute: int(requestsPerMinute),
-		Scope:             scope,
+		Scope:             apiKeyScopeName(key.Scope),
 		ReadOnly:          key.Readonly,
-		LastUsedAt:        lastUsedAt,
+		LastUsedAt:        formatAPIKeyDate(key.LastUsedAt),
 	}
-}
-
-func apiKeysToUserAPIKeys(keys []*dbgen.APIKey, tnow time.Time, hasher common.IdentifierHasher) []*userAPIKey {
-	result := make([]*userAPIKey, 0, len(keys))
-
-	for _, key := range keys {
-		result = append(result, apiKeyToUserAPIKey(key, tnow, hasher))
-	}
-
-	return result
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) (*ViewModel, error) {
@@ -552,28 +551,58 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 		commonCtx.ErrorMessage = "Could not load API keys."
 	}
 
-	renderCtx := &settingsAPIKeysRenderContext{
-		SettingsCommonRenderContext: commonCtx,
-		Keys:                        apiKeysToUserAPIKeys(keys, time.Now().UTC(), s.IDHasher),
+	inactiveKeys, err := s.Store.Impl().RetrieveUserInactiveAPIKeys(ctx, user.ID, recentInactiveAPIKeysLimit)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve inactive API keys", common.ErrAttr(err))
+		if commonCtx.ErrorMessage == "" {
+			commonCtx.ErrorMessage = "Could not load recent API key history."
+		}
 	}
 
+	renderCtx := &settingsAPIKeysRenderContext{
+		SettingsCommonRenderContext: commonCtx,
+		Keys:                        make([]*userAPIKey, 0, len(keys)),
+		InactiveKeys:                make([]*userAPIKey, 0, len(inactiveKeys)),
+	}
+
+	var orgNames map[int32]string
 	if orgs, err := s.Store.Impl().RetrieveUserOrganizations(ctx, user.ID); err == nil {
 		renderCtx.Orgs = orgsToUserOrgs(orgs, s.IDHasher)
-
-		orgNameMap := make(map[int32]string, len(orgs))
+		orgNames = make(map[int32]string, len(orgs))
 		for _, org := range orgs {
-			orgNameMap[org.Organization.ID] = org.Organization.Name
+			orgNames[org.Organization.ID] = org.Organization.Name
 		}
-		for i, key := range keys {
-			if key.OrgID.Valid {
-				if name, ok := orgNameMap[key.OrgID.Int32]; ok {
-					renderCtx.Keys[i].OrgName = name
-				} else {
-					// if this shows up in monitoring, rewrite RetrieveUserAPIKeys() to JOIN with Orgs
-					slog.ErrorContext(ctx, "Organization name not found for API key", "keyID", key.ID, "orgID", key.OrgID.Int32)
-				}
-			}
+	}
+
+	inactiveIDs := make(map[int32]bool, len(inactiveKeys))
+	for _, key := range inactiveKeys {
+		inactiveIDs[key.ID] = true
+		status := "Expired"
+		if key.Revoked {
+			status = "Revoked"
 		}
+		renderCtx.InactiveKeys = append(renderCtx.InactiveKeys, &userAPIKey{
+			Name:           key.Name,
+			Scope:          apiKeyScopeName(key.Scope),
+			ReadOnly:       key.Readonly,
+			OrgName:        orgNames[key.OrgID.Int32],
+			LastUsedAt:     formatAPIKeyDate(key.LastUsedAt),
+			InactiveStatus: status,
+			InactiveAt:     formatAPIKeyDate(key.InactiveAt),
+		})
+	}
+
+	now := time.Now().UTC()
+	for _, key := range keys {
+		if inactiveIDs[key.ID] || !key.Enabled.Bool || !key.ExpiresAt.Valid || !key.ExpiresAt.Time.After(now) {
+			continue
+		}
+		userKey := apiKeyToUserAPIKey(key, now, s.IDHasher)
+		userKey.OrgName = orgNames[key.OrgID.Int32]
+		if orgNames != nil && key.OrgID.Valid && userKey.OrgName == "" {
+			slog.ErrorContext(ctx, "Organization name not found for API key", "keyID", key.ID, "orgID", key.OrgID.Int32)
+		}
+		renderCtx.Keys = append(renderCtx.Keys, userKey)
 	}
 
 	return renderCtx
@@ -921,7 +950,7 @@ func (s *Server) deleteAPIKey(w http.ResponseWriter, r *http.Request) {
 		return s.deleteAPIKeyExpiryNotifications(bctx, user, keyID)
 	})
 
-	w.WriteHeader(http.StatusOK)
+	s.render(w, r, settingsAPIKeysHistoryUpdate, s.createAPIKeysSettingsModel(ctx, user), false)
 }
 
 func (s *Server) deleteAPIKeyExpiryNotifications(ctx context.Context, user *dbgen.User, keyID int32) error {

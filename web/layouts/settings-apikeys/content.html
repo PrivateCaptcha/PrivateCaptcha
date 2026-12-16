@@ -63,5 +63,8 @@
             {{ template "key.html" (dict "Params" $key "Const" $.Const) }}
             {{ end }}
         </ul>
+        <div id="inactive-api-keys">
+            {{ template "history.html" . }}
+        </div>
     </div>
 </main>
