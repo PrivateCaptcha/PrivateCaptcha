@@ -543,18 +543,10 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.User) *settingsAPIKeysRenderContext {
 	commonCtx := s.CreateSettingsCommonRenderContext(common.APIKeysEndpoint, user)
 
-	keys, err := s.Store.Impl().RetrieveUserAPIKeys(ctx, user.ID)
+	keys, expiredKeys, err := s.Store.Impl().RetrieveUserAPIKeysWithExpired(ctx, user.ID, recentExpiredAPIKeysLimit)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to retrieve user API keys", common.ErrAttr(err))
 		commonCtx.ErrorMessage = "Could not load API keys."
-	}
-
-	expiredKeys, err := s.Store.Impl().RetrieveUserExpiredAPIKeys(ctx, user.ID, recentExpiredAPIKeysLimit)
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to retrieve expired API keys", common.ErrAttr(err))
-		if commonCtx.ErrorMessage == "" {
-			commonCtx.ErrorMessage = "Could not load recently expired API keys."
-		}
 	}
 
 	renderCtx := &settingsAPIKeysRenderContext{
@@ -572,9 +564,7 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 		}
 	}
 
-	expiredIDs := make(map[int32]bool, len(expiredKeys))
 	for _, key := range expiredKeys {
-		expiredIDs[key.ID] = true
 		renderCtx.ExpiredKeys = append(renderCtx.ExpiredKeys, &userAPIKey{
 			Name:       key.Name,
 			Scope:      apiKeyScopeName(key.Scope),
@@ -588,7 +578,7 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 
 	now := time.Now().UTC()
 	for _, key := range keys {
-		if expiredIDs[key.ID] || !key.Enabled.Bool || !key.ExpiresAt.Valid || !key.ExpiresAt.Time.After(now) {
+		if !key.Enabled.Bool || !key.ExpiresAt.Valid || !key.ExpiresAt.Time.After(now) {
 			continue
 		}
 		userKey := apiKeyToUserAPIKey(key, now, s.IDHasher)

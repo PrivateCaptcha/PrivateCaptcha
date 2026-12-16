@@ -2,14 +2,23 @@
 SELECT * FROM backend.apikeys WHERE external_id = $1;
 
 -- name: GetUserAPIKeys :many
-SELECT * FROM backend.apikeys WHERE user_id = $1 AND enabled IS TRUE AND expires_at > NOW();
-
--- name: GetUserExpiredAPIKeys :many
-SELECT id, name, scope, readonly, org_id, last_used_at, expires_at
-FROM backend.apikeys
-WHERE user_id = sqlc.arg(user_id)::int AND expires_at <= NOW()
-ORDER BY expires_at DESC, id DESC
-LIMIT sqlc.arg(max_keys)::int;
+WITH user_keys AS (
+    SELECT id, expires_at FROM backend.apikeys
+    WHERE user_id = sqlc.arg(user_id)::int
+      AND ((enabled IS TRUE AND expires_at > sqlc.arg(as_of)::timestamptz)
+        OR (sqlc.arg(expired_limit)::int > 0 AND expires_at <= sqlc.arg(as_of)::timestamptz))
+), selected_keys AS (
+    SELECT id FROM user_keys WHERE expires_at > sqlc.arg(as_of)::timestamptz
+    UNION ALL
+    (
+        SELECT id FROM user_keys WHERE expires_at <= sqlc.arg(as_of)::timestamptz
+        ORDER BY expires_at DESC, id DESC
+        LIMIT sqlc.arg(expired_limit)::int
+    )
+)
+SELECT apikeys.*
+FROM selected_keys JOIN backend.apikeys USING (id)
+ORDER BY apikeys.expires_at DESC, apikeys.id DESC;
 
 -- name: GetUserAPIKeyByName :one
 SELECT * FROM backend.apikeys WHERE user_id = $1 AND name = $2 AND enabled IS TRUE AND expires_at > NOW();

@@ -205,11 +205,33 @@ func (q *Queries) GetUserAPIKeyByName(ctx context.Context, arg *GetUserAPIKeyByN
 }
 
 const getUserAPIKeys = `-- name: GetUserAPIKeys :many
-SELECT id, name, external_id, user_id, enabled, requests_per_second, requests_burst, created_at, expires_at, notes, org_id, updated_at, period, scope, readonly, last_used_at FROM backend.apikeys WHERE user_id = $1 AND enabled IS TRUE AND expires_at > NOW()
+WITH user_keys AS (
+    SELECT id, expires_at FROM backend.apikeys
+    WHERE user_id = $1::int
+      AND ((enabled IS TRUE AND expires_at > $2::timestamptz)
+        OR ($3::int > 0 AND expires_at <= $2::timestamptz))
+), selected_keys AS (
+    SELECT id FROM user_keys WHERE expires_at > $2::timestamptz
+    UNION ALL
+    (
+        SELECT id FROM user_keys WHERE expires_at <= $2::timestamptz
+        ORDER BY expires_at DESC, id DESC
+        LIMIT $3::int
+    )
+)
+SELECT apikeys.id, apikeys.name, apikeys.external_id, apikeys.user_id, apikeys.enabled, apikeys.requests_per_second, apikeys.requests_burst, apikeys.created_at, apikeys.expires_at, apikeys.notes, apikeys.org_id, apikeys.updated_at, apikeys.period, apikeys.scope, apikeys.readonly, apikeys.last_used_at
+FROM selected_keys JOIN backend.apikeys USING (id)
+ORDER BY apikeys.expires_at DESC, apikeys.id DESC
 `
 
-func (q *Queries) GetUserAPIKeys(ctx context.Context, userID pgtype.Int4) ([]*APIKey, error) {
-	rows, err := q.db.Query(ctx, getUserAPIKeys, userID)
+type GetUserAPIKeysParams struct {
+	UserID       int32              `db:"user_id" json:"user_id"`
+	AsOf         pgtype.Timestamptz `db:"as_of" json:"as_of"`
+	ExpiredLimit int32              `db:"expired_limit" json:"expired_limit"`
+}
+
+func (q *Queries) GetUserAPIKeys(ctx context.Context, arg *GetUserAPIKeysParams) ([]*APIKey, error) {
+	rows, err := q.db.Query(ctx, getUserAPIKeys, arg.UserID, arg.AsOf, arg.ExpiredLimit)
 	if err != nil {
 		return nil, err
 	}
@@ -234,57 +256,6 @@ func (q *Queries) GetUserAPIKeys(ctx context.Context, userID pgtype.Int4) ([]*AP
 			&i.Scope,
 			&i.Readonly,
 			&i.LastUsedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, &i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getUserExpiredAPIKeys = `-- name: GetUserExpiredAPIKeys :many
-SELECT id, name, scope, readonly, org_id, last_used_at, expires_at
-FROM backend.apikeys
-WHERE user_id = $1::int AND expires_at <= NOW()
-ORDER BY expires_at DESC, id DESC
-LIMIT $2::int
-`
-
-type GetUserExpiredAPIKeysParams struct {
-	UserID  int32 `db:"user_id" json:"user_id"`
-	MaxKeys int32 `db:"max_keys" json:"max_keys"`
-}
-
-type GetUserExpiredAPIKeysRow struct {
-	ID         int32              `db:"id" json:"id"`
-	Name       string             `db:"name" json:"name"`
-	Scope      ApiKeyScope        `db:"scope" json:"scope"`
-	OrgID      pgtype.Int4        `db:"org_id" json:"org_id"`
-	LastUsedAt pgtype.Timestamptz `db:"last_used_at" json:"last_used_at"`
-	ExpiresAt  pgtype.Timestamptz `db:"expires_at" json:"expires_at"`
-	Readonly   bool               `db:"readonly" json:"readonly"`
-}
-
-func (q *Queries) GetUserExpiredAPIKeys(ctx context.Context, arg *GetUserExpiredAPIKeysParams) ([]*GetUserExpiredAPIKeysRow, error) {
-	rows, err := q.db.Query(ctx, getUserExpiredAPIKeys, arg.UserID, arg.MaxKeys)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []*GetUserExpiredAPIKeysRow
-	for rows.Next() {
-		var i GetUserExpiredAPIKeysRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Scope,
-			&i.Readonly,
-			&i.OrgID,
-			&i.LastUsedAt,
-			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
 		}

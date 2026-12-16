@@ -340,6 +340,7 @@ func TestGetAPIKeysSettings(t *testing.T) {
 	}
 
 	now := time.Now().UTC()
+	var recentExpiredSecret string
 	for i := 1; i <= 6; i++ {
 		params := tests.CreateNewPuzzleAPIKeyParams(fmt.Sprintf("Expired %d", i), now, 24*time.Hour, 10.0)
 		params.ExpiresAt = db.Timestampz(now.Add(-time.Duration(i) * time.Hour))
@@ -348,8 +349,13 @@ func TestGetAPIKeysSettings(t *testing.T) {
 			params.Readonly = true
 			params.OrgID = db.Int(org.ID)
 		}
-		if _, _, err := store.Impl().CreateAPIKey(ctx, user, params); err != nil {
+		key, _, err := store.Impl().CreateAPIKey(ctx, user, params)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if i == 1 {
+			recentExpiredSecret = db.UUIDToSecret(key.ExternalID)
+			cache.Delete(ctx, db.APIKeyCacheKey(recentExpiredSecret))
 		}
 	}
 	if _, _, err := store.Impl().CreateAPIKey(ctx, user, tests.CreateNewPuzzleAPIKeyParams("Active", now, 24*time.Hour, 10.0)); err != nil {
@@ -374,6 +380,18 @@ func TestGetAPIKeysSettings(t *testing.T) {
 	if _, _, err := store.Impl().CreateAPIKey(ctx, otherUser, otherKey); err != nil {
 		t.Fatal(err)
 	}
+
+	if _, err := store.Impl().RetrieveUserAPIKeys(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an active key added by another process after the local cache was populated.
+	newActive := tests.CreateNewPuzzleAPIKeyParams("New active", now, 48*time.Hour, 10.0)
+	newActive.UserID = db.Int(user.ID)
+	newActiveKey, err := dbgen.New(store.Pool).CreateAPIKey(ctx, newActive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	srv := http.NewServeMux()
 	server.Setup(portalDomain(), common.NoopMiddleware).Register(srv)
 
@@ -401,8 +419,18 @@ func TestGetAPIKeysSettings(t *testing.T) {
 		t.Fatalf("Expected Model to be *settingsAPIKeysRenderContext, got %T", viewModel.Model)
 	}
 
-	if len(renderCtx.Keys) != 1 || renderCtx.Keys[0].Name != "Active" {
-		t.Errorf("Expected only the active key, got %+v", renderCtx.Keys)
+	if len(renderCtx.Keys) != 2 {
+		t.Errorf("Expected both active keys from Postgres, got %d", len(renderCtx.Keys))
+	}
+	cachedKeys, err := db.FetchCachedArray[dbgen.APIKey](ctx, cache, db.UserAPIKeysCacheKey(user.ID))
+	if err != nil || len(cachedKeys) != 2 {
+		t.Errorf("Expected only the two active keys in the cache, got %d (error: %v)", len(cachedKeys), err)
+	}
+	if _, err := store.Impl().GetCachedAPIKey(ctx, db.UUIDToSecret(newActiveKey.ExternalID)); err != nil {
+		t.Errorf("Expected settings to warm the new active key, got %v", err)
+	}
+	if _, err := store.Impl().GetCachedAPIKey(ctx, recentExpiredSecret); !errors.Is(err, db.ErrCacheMiss) {
+		t.Errorf("Expected settings to leave expired keys out of the auth cache, got %v", err)
 	}
 	wantNames := []string{"Expired 1", "Expired 2", "Expired 3", "Expired 4", "Expired 5"}
 	if len(renderCtx.ExpiredKeys) != len(wantNames) {
@@ -417,12 +445,13 @@ func TestGetAPIKeysSettings(t *testing.T) {
 		t.Errorf("Expected the expired key's tags, got %+v", key)
 	}
 
-	limited, err := store.Impl().RetrieveUserExpiredAPIKeys(ctx, user.ID, 2)
-	if err != nil || len(limited) != 2 || limited[0].Name != "Expired 1" || limited[1].Name != "Expired 2" {
-		t.Errorf("Expected the two most recently expired keys, got %+v (error: %v)", limited, err)
+	active, expired, err := store.Impl().RetrieveUserAPIKeysWithExpired(ctx, user.ID, 2)
+	if err != nil || len(active) != 2 || len(expired) != 2 || expired[0].Name != "Expired 1" || expired[1].Name != "Expired 2" {
+		t.Errorf("Expected both active keys and the two most recently expired keys, got %d active and %+v expired (error: %v)", len(active), expired, err)
 	}
-	if keys, err := store.Impl().RetrieveUserExpiredAPIKeys(ctx, user.ID, 0); err != nil || len(keys) != 0 {
-		t.Errorf("Expected no expired keys with a zero limit, got %+v (error: %v)", keys, err)
+	active, expired, err = store.Impl().RetrieveUserAPIKeysWithExpired(ctx, user.ID, 0)
+	if err != nil || len(active) != 2 || len(expired) != 0 {
+		t.Errorf("Expected both active keys and no expired keys with a zero limit, got %d active and %d expired (error: %v)", len(active), len(expired), err)
 	}
 
 	if len(viewModel.AuditEvents) == 0 {

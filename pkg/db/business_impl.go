@@ -3008,42 +3008,68 @@ func (impl *BusinessStoreImpl) UpdateUser(ctx context.Context, user *dbgen.User,
 }
 
 func (impl *BusinessStoreImpl) RetrieveUserAPIKeys(ctx context.Context, userID int32) ([]*dbgen.APIKey, error) {
-	reader := &StoreArrayReader[pgtype.Int4, dbgen.APIKey]{
+	reader := &StoreArrayReader[*dbgen.GetUserAPIKeysParams, dbgen.APIKey]{
 		CacheKey:    UserAPIKeysCacheKey(userID),
 		Cache:       impl.cache,
 		DropInvalid: true,
 	}
 
 	if impl.querier != nil {
-		reader.QueryKeyFunc = QueryKeyPgInt
+		reader.QueryKeyFunc = func(CacheKey) (*dbgen.GetUserAPIKeysParams, error) {
+			return &dbgen.GetUserAPIKeysParams{
+				UserID: userID,
+				AsOf:   Timestampz(time.Now().UTC()),
+			}, nil
+		}
 		reader.QueryFunc = impl.querier.GetUserAPIKeys
 	}
 
 	keys, err := reader.Read(ctx)
 	if err == nil {
-		// recache individual keys
-		for _, key := range keys {
-			secret := UUIDToSecret(key.ExternalID)
-			cacheKey := APIKeyCacheKey(secret)
-			_ = impl.cache.SetEx(ctx, cacheKey, key, apiKeyTTL, defaultCacheRefresh)
-		}
+		impl.cacheActiveAPIKeys(ctx, keys)
 	}
 
 	return keys, err
 }
 
-func (impl *BusinessStoreImpl) RetrieveUserExpiredAPIKeys(ctx context.Context, userID, limit int32) ([]*dbgen.GetUserExpiredAPIKeysRow, error) {
-	if limit <= 0 {
-		return nil, nil
+func (impl *BusinessStoreImpl) RetrieveUserAPIKeysWithExpired(ctx context.Context, userID, expiredLimit int32) (active, expired []*dbgen.APIKey, err error) {
+	if expiredLimit <= 0 {
+		keys, err := impl.RetrieveUserAPIKeys(ctx, userID)
+		return keys, nil, err
 	}
 	if impl.querier == nil {
-		return nil, ErrMaintenance
+		return nil, nil, ErrMaintenance
 	}
 
-	return impl.querier.GetUserExpiredAPIKeys(ctx, &dbgen.GetUserExpiredAPIKeysParams{
-		UserID:  userID,
-		MaxKeys: limit,
+	asOf := time.Now().UTC()
+	cacheKey := UserAPIKeysCacheKey(userID)
+	keys, err := impl.querier.GetUserAPIKeys(ctx, &dbgen.GetUserAPIKeysParams{
+		UserID:       userID,
+		AsOf:         Timestampz(asOf),
+		ExpiredLimit: expiredLimit,
 	})
+	if err != nil {
+		cached, _ := FetchCachedArray[dbgen.APIKey](ctx, impl.cache, cacheKey)
+		return cached, nil, err
+	}
+
+	for _, key := range keys {
+		if key.ExpiresAt.InfinityModifier == pgtype.Infinity || key.ExpiresAt.Time.After(asOf) {
+			active = append(active, key)
+		} else {
+			expired = append(expired, key)
+		}
+	}
+	_ = impl.cache.Set(ctx, cacheKey, active)
+	impl.cacheActiveAPIKeys(ctx, active)
+	return active, expired, nil
+}
+
+func (impl *BusinessStoreImpl) cacheActiveAPIKeys(ctx context.Context, keys []*dbgen.APIKey) {
+	for _, key := range keys {
+		cacheKey := APIKeyCacheKey(UUIDToSecret(key.ExternalID))
+		_ = impl.cache.SetEx(ctx, cacheKey, key, apiKeyTTL, defaultCacheRefresh)
+	}
 }
 
 // GetCachedOnboardingAPIKeyEligibility checks for existing activity without loading cold caches.

@@ -289,7 +289,7 @@ func (s *QuerierStub) GetSystemNotificationById(ctx context.Context, id int32) (
 func (s *QuerierStub) GetUserAPIKeyByName(ctx context.Context, arg *dbgen.GetUserAPIKeyByNameParams) (*dbgen.APIKey, error) {
 	return nil, s.Error
 }
-func (s *QuerierStub) GetUserAPIKeys(ctx context.Context, userID pgtype.Int4) ([]*dbgen.APIKey, error) {
+func (s *QuerierStub) GetUserAPIKeys(ctx context.Context, arg *dbgen.GetUserAPIKeysParams) ([]*dbgen.APIKey, error) {
 	return nil, s.Error
 }
 func (s *QuerierStub) GetUserAuditLogs(ctx context.Context, arg *dbgen.GetUserAuditLogsParams) ([]*dbgen.GetUserAuditLogsRow, error) {
@@ -299,9 +299,6 @@ func (s *QuerierStub) GetUserByEmail(ctx context.Context, lower string) (*dbgen.
 	return nil, s.Error
 }
 func (s *QuerierStub) GetUserByID(ctx context.Context, id int32) (*dbgen.User, error) {
-	return nil, s.Error
-}
-func (s *QuerierStub) GetUserExpiredAPIKeys(ctx context.Context, arg *dbgen.GetUserExpiredAPIKeysParams) ([]*dbgen.GetUserExpiredAPIKeysRow, error) {
 	return nil, s.Error
 }
 func (s *QuerierStub) GetUserOrganizations(ctx context.Context, userID pgtype.Int4) ([]*dbgen.GetUserOrganizationsRow, error) {
