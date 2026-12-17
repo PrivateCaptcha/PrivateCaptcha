@@ -564,21 +564,20 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 		}
 	}
 
-	for _, key := range expiredKeys {
-		renderCtx.ExpiredKeys = append(renderCtx.ExpiredKeys, &userAPIKey{
-			Name:       key.Name,
-			Scope:      apiKeyScopeName(key.Scope),
-			ReadOnly:   key.Readonly,
-			OrgName:    orgNames[key.OrgID.Int32],
-			LastUsedAt: formatAPIKeyDate(key.LastUsedAt),
-			Expired:    true,
-			ExpiresAt:  formatAPIKeyDate(key.ExpiresAt),
-		})
-	}
+	s.populateAPIKeysSettings(ctx, renderCtx, keys, expiredKeys, orgNames, time.Now().UTC())
+	return renderCtx
+}
 
-	now := time.Now().UTC()
+func (s *Server) populateAPIKeysSettings(ctx context.Context, renderCtx *settingsAPIKeysRenderContext, keys, expiredKeys []*dbgen.APIKey, orgNames map[int32]string, now time.Time) {
+	var newlyExpired []*dbgen.APIKey
 	for _, key := range keys {
-		if !key.Enabled.Bool || !key.ExpiresAt.Valid || !key.ExpiresAt.Time.After(now) {
+		if !key.Enabled.Bool || !key.ExpiresAt.Valid {
+			continue
+		}
+		if !key.ExpiresAt.Time.After(now) {
+			if key.ExpiresAt.InfinityModifier == pgtype.Finite {
+				newlyExpired = append(newlyExpired, key)
+			}
 			continue
 		}
 		userKey := apiKeyToUserAPIKey(key, now, s.IDHasher)
@@ -589,7 +588,19 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 		renderCtx.Keys = append(renderCtx.Keys, userKey)
 	}
 
-	return renderCtx
+	// Both lists arrive newest first, and keys that expired during the request are newer than the existing history.
+	history := append(newlyExpired, expiredKeys...)
+	for _, key := range history[:min(len(history), recentExpiredAPIKeysLimit)] {
+		renderCtx.ExpiredKeys = append(renderCtx.ExpiredKeys, &userAPIKey{
+			Name:       key.Name,
+			Scope:      apiKeyScopeName(key.Scope),
+			ReadOnly:   key.Readonly,
+			OrgName:    orgNames[key.OrgID.Int32],
+			LastUsedAt: formatAPIKeyDate(key.LastUsedAt),
+			Expired:    true,
+			ExpiresAt:  formatAPIKeyDate(key.ExpiresAt),
+		})
+	}
 }
 
 func (s *Server) getAPIKeysSettings(w http.ResponseWriter, r *http.Request) (*ViewModel, error) {

@@ -328,6 +328,39 @@ func TestGetGeneralSettings(t *testing.T) {
 	}
 }
 
+func TestAPIKeysSettingsKeepsKeysThatExpireBeforeRendering(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	newlyExpired := &dbgen.APIKey{
+		Name:       "Newly expired",
+		Enabled:    db.Bool(true),
+		ExpiresAt:  db.Timestampz(now),
+		LastUsedAt: db.Timestampz(now.Add(-24 * time.Hour)),
+		Scope:      dbgen.ApiKeyScopePortal,
+		Readonly:   true,
+		OrgID:      db.Int(1),
+	}
+	history := make([]*dbgen.APIKey, recentExpiredAPIKeysLimit)
+	for i := range history {
+		history[i] = &dbgen.APIKey{
+			Name:      fmt.Sprintf("Older %d", i),
+			ExpiresAt: db.Timestampz(now.Add(-time.Duration(i+1) * time.Hour)),
+		}
+	}
+	model := &settingsAPIKeysRenderContext{}
+	server.populateAPIKeysSettings(t.Context(), model, []*dbgen.APIKey{newlyExpired}, history, map[int32]string{1: "Example"}, now)
+	if len(model.Keys) != 0 || len(model.ExpiredKeys) != recentExpiredAPIKeysLimit {
+		t.Fatalf("Got %d active and %d expired keys", len(model.Keys), len(model.ExpiredKeys))
+	}
+	first := model.ExpiredKeys[0]
+	if first.Name != newlyExpired.Name || !first.Expired || first.ID != "" || first.ExpiresAt != "17 Dec 2026" ||
+		first.LastUsedAt != "16 Dec 2026" || first.Scope != apiKeyScopePortal || !first.ReadOnly || first.OrgName != "Example" {
+		t.Errorf("Expected newest expired key with its details and no action ID, got %+v", first)
+	}
+	if last := model.ExpiredKeys[recentExpiredAPIKeysLimit-1]; last.Name != "Older 3" {
+		t.Errorf("Expected the oldest key to be displaced, got %q at the end", last.Name)
+	}
+}
+
 func TestGetAPIKeysSettings(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
