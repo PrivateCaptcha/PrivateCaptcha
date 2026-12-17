@@ -2,7 +2,9 @@
     <div class="min-w-0">
         <div class="flex items-start gap-x-3">
             <p class="apikey-name text-sm font-semibold leading-6 text-pc-grey-950">{{ .Params.Name }}</p>
-            {{ if .Params.Secret }}
+            {{ if .Params.Expired }}
+            <p class="pc-badge pc-badge-muted whitespace-nowrap">Expired</p>
+            {{ else if .Params.Secret }}
             <p class="inline-flex items-center">
                 <span class="whitespace-nowrap rounded-pc px-2 py-1 text-xs font-medium font-mono text-pc-grey-950 bg-pc-pastel-80">{{ .Params.Secret }}</span>
                 <a href="#"
@@ -38,17 +40,22 @@
             {{ end }}
         </div>
         <div class="mt-1 flex items-center gap-x-2 text-xs leading-5 text-pc-grey-800">
-            {{ if .Params.Secret }}
+            {{ if and .Params.Secret (not .Params.Expired) }}
             <p>Make sure you save it - you won't be able to access it again.</p>
             {{ else }}
-            {{ if .Params.NeverExpires }}
-            <p class="whitespace-nowrap">Never expires<span class="mx-2">/</span>{{.Params.RequestsPerMinute}} requests per minute{{ if .Params.LastUsedAt }}<span class="mx-2">/</span>Last used on {{ .Params.LastUsedAt }}{{ end }}</p>
-            {{ else }}
-            <p class="whitespace-nowrap">Expires on <time>{{ .Params.ExpiresAt}}</time><span class="mx-2">/</span>{{.Params.RequestsPerMinute}} requests per minute{{ if .Params.LastUsedAt }}<span class="mx-2">/</span>Last used on {{ .Params.LastUsedAt }}{{ end }}</p>
-            {{ end }}
+            <p class="whitespace-nowrap">
+                {{- if .Params.Expired -}}
+                    Expired on <time>{{ .Params.ExpiresAt }}</time>
+                {{- else -}}
+                    {{ if .Params.NeverExpires }}Never expires{{ else }}Expires on <time>{{ .Params.ExpiresAt }}</time>{{ end }}
+                    <span class="mx-2">/</span>{{ .Params.RequestsPerMinute }} requests per minute
+                {{- end -}}
+                {{ if .Params.LastUsedAt }}<span class="mx-2">/</span>Last used on {{ .Params.LastUsedAt }}{{ end -}}
+            </p>
             {{ end }}
         </div>
     </div>
+    {{ if not .Params.Expired }}
     <div class="flex flex-none items-center gap-x-4">
         {{ if not .Params.Secret }}
         <a href="#"
@@ -65,4 +72,5 @@
             hx-disabled-elt="this"
             class="pc-internal-form-button pc-internal-form-button-danger pc-internal-button-smaller inline-flex">Delete<span class="sr-only">, API key</span></a>
     </div>
+    {{ end }}
 </li>

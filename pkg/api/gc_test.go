@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -232,6 +233,62 @@ func gcFormDataTestSuite(ctx context.Context, form *dbgen.Form, deleter func(f *
 				break
 			}
 		}
+	}
+}
+
+func TestGCExpiredAPIKeys(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	user, _, err := db_test.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	createKey := func(name string, expiresAt time.Time) string {
+		t.Helper()
+		params := db_test.CreateNewPuzzleAPIKeyParams(name, now, 24*time.Hour, 10.0)
+		params.ExpiresAt = db.Timestampz(expiresAt)
+		key, _, err := store.Impl().CreateAPIKey(ctx, user, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db.UUIDToSecret(key.ExternalID)
+	}
+	old := createKey("Expired 91 days ago", now.Add(-91*24*time.Hour))
+	recent := createKey("Expired 89 days ago", now.Add(-89*24*time.Hour))
+	active := createKey("Active", now.Add(24*time.Hour))
+
+	job := &maintenance.GarbageCollectDataJob{
+		Age:        30 * 24 * time.Hour,
+		BusinessDB: store,
+		TimeSeries: timeSeries,
+	}
+	if err := job.RunOnce(ctx, job.NewParams()); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Impl().RetrieveAPIKey(ctx, old); !errors.Is(err, db.ErrNegativeCacheHit) {
+		t.Errorf("Expected the old expired key to be removed, got %v", err)
+	}
+	if _, err := store.Impl().RetrieveAPIKey(ctx, recent); err != nil {
+		t.Errorf("Expected the recently expired key to remain, got %v", err)
+	}
+	if _, err := store.Impl().RetrieveAPIKey(ctx, active); err != nil {
+		t.Errorf("Expected the active key to remain, got %v", err)
+	}
+
+	if err := job.RunOnce(ctx, &maintenance.GarbageCollectDataParams{
+		Age:              job.Age,
+		ExpiredAPIKeyAge: 60 * 24 * time.Hour,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().RetrieveAPIKey(ctx, recent); !errors.Is(err, db.ErrNegativeCacheHit) {
+		t.Errorf("Expected the 60-day retention to remove the recently expired key, got %v", err)
 	}
 }
 

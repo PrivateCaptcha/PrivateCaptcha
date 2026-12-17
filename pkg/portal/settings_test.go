@@ -328,15 +328,101 @@ func TestGetGeneralSettings(t *testing.T) {
 	}
 }
 
+func TestAPIKeysSettingsKeepsKeysThatExpireBeforeRendering(t *testing.T) {
+	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	newlyExpired := &dbgen.APIKey{
+		Name:       "Newly expired",
+		Enabled:    db.Bool(true),
+		ExpiresAt:  db.Timestampz(now),
+		LastUsedAt: db.Timestampz(now.Add(-24 * time.Hour)),
+		Scope:      dbgen.ApiKeyScopePortal,
+		Readonly:   true,
+		OrgID:      db.Int(1),
+	}
+	history := make([]*dbgen.APIKey, recentExpiredAPIKeysLimit)
+	for i := range history {
+		history[i] = &dbgen.APIKey{
+			Name:      fmt.Sprintf("Older %d", i),
+			ExpiresAt: db.Timestampz(now.Add(-time.Duration(i+1) * time.Hour)),
+		}
+	}
+	model := &settingsAPIKeysRenderContext{}
+	server.populateAPIKeysSettings(t.Context(), model, []*dbgen.APIKey{newlyExpired}, history, map[int32]string{1: "Example"}, now)
+	if len(model.Keys) != 0 || len(model.ExpiredKeys) != recentExpiredAPIKeysLimit {
+		t.Fatalf("Got %d active and %d expired keys", len(model.Keys), len(model.ExpiredKeys))
+	}
+	first := model.ExpiredKeys[0]
+	if first.Name != newlyExpired.Name || !first.Expired || first.ID != "" || first.ExpiresAt != "17 Dec 2026" ||
+		first.LastUsedAt != "16 Dec 2026" || first.Scope != apiKeyScopePortal || !first.ReadOnly || first.OrgName != "Example" {
+		t.Errorf("Expected newest expired key with its details and no action ID, got %+v", first)
+	}
+	if last := model.ExpiredKeys[recentExpiredAPIKeysLimit-1]; last.Name != "Older 3" {
+		t.Errorf("Expected the oldest key to be displaced, got %q at the end", last.Name)
+	}
+}
+
 func TestGetAPIKeysSettings(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
 	}
 
 	ctx := common.TraceContext(t.Context(), t.Name())
-	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
 	if err != nil {
 		t.Fatalf("Failed to create account: %v", err)
+	}
+
+	now := time.Now().UTC()
+	var recentExpiredSecret string
+	for i := 1; i <= 6; i++ {
+		params := tests.CreateNewPuzzleAPIKeyParams(fmt.Sprintf("Expired %d", i), now, 24*time.Hour, 10.0)
+		params.ExpiresAt = db.Timestampz(now.Add(-time.Duration(i) * time.Hour))
+		if i == 1 {
+			params.Scope = dbgen.ApiKeyScopePortal
+			params.Readonly = true
+			params.OrgID = db.Int(org.ID)
+		}
+		key, _, err := store.Impl().CreateAPIKey(ctx, user, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i == 1 {
+			recentExpiredSecret = db.UUIDToSecret(key.ExternalID)
+			cache.Delete(ctx, db.APIKeyCacheKey(recentExpiredSecret))
+		}
+	}
+	if _, _, err := store.Impl().CreateAPIKey(ctx, user, tests.CreateNewPuzzleAPIKeyParams("Active", now, 24*time.Hour, 10.0)); err != nil {
+		t.Fatal(err)
+	}
+
+	deletedParams := tests.CreateNewPuzzleAPIKeyParams("Deleted", now, 24*time.Hour, 10.0)
+	deletedParams.ExpiresAt = db.Timestampz(now.Add(-30 * time.Minute))
+	deleted, _, err := store.Impl().CreateAPIKey(ctx, user, deletedParams)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().DeleteAPIKey(ctx, user, deleted.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	otherUser, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Other", testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey := tests.CreateNewPuzzleAPIKeyParams("Other user's key", now.Add(-2*time.Hour), time.Hour, 10.0)
+	if _, _, err := store.Impl().CreateAPIKey(ctx, otherUser, otherKey); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := store.Impl().RetrieveUserAPIKeys(ctx, user.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an active key added by another process after the local cache was populated.
+	newActive := tests.CreateNewPuzzleAPIKeyParams("New active", now, 48*time.Hour, 10.0)
+	newActive.UserID = db.Int(user.ID)
+	newActiveKey, err := dbgen.New(store.Pool).CreateAPIKey(ctx, newActive)
+	if err != nil {
+		t.Fatal(err)
 	}
 
 	srv := http.NewServeMux()
@@ -366,8 +452,39 @@ func TestGetAPIKeysSettings(t *testing.T) {
 		t.Fatalf("Expected Model to be *settingsAPIKeysRenderContext, got %T", viewModel.Model)
 	}
 
-	if renderCtx.Keys == nil {
-		t.Error("Expected Keys to be initialized (even if empty)")
+	if len(renderCtx.Keys) != 2 {
+		t.Errorf("Expected both active keys from Postgres, got %d", len(renderCtx.Keys))
+	}
+	cachedKeys, err := db.FetchCachedArray[dbgen.APIKey](ctx, cache, db.UserAPIKeysCacheKey(user.ID))
+	if err != nil || len(cachedKeys) != 2 {
+		t.Errorf("Expected only the two active keys in the cache, got %d (error: %v)", len(cachedKeys), err)
+	}
+	if _, err := store.Impl().GetCachedAPIKey(ctx, db.UUIDToSecret(newActiveKey.ExternalID)); err != nil {
+		t.Errorf("Expected settings to warm the new active key, got %v", err)
+	}
+	if _, err := store.Impl().GetCachedAPIKey(ctx, recentExpiredSecret); !errors.Is(err, db.ErrCacheMiss) {
+		t.Errorf("Expected settings to leave expired keys out of the auth cache, got %v", err)
+	}
+	wantNames := []string{"Expired 1", "Expired 2", "Expired 3", "Expired 4", "Expired 5"}
+	if len(renderCtx.ExpiredKeys) != len(wantNames) {
+		t.Fatalf("Expected %d expired keys, got %d", len(wantNames), len(renderCtx.ExpiredKeys))
+	}
+	for i, key := range renderCtx.ExpiredKeys {
+		if key.Name != wantNames[i] || !key.Expired || key.ID != "" || key.Secret != "" {
+			t.Errorf("Expected read-only history for key %q, got %+v", wantNames[i], key)
+		}
+	}
+	if key := renderCtx.ExpiredKeys[0]; key.Scope != apiKeyScopePortal || !key.ReadOnly || key.OrgName != org.Name {
+		t.Errorf("Expected the expired key's tags, got %+v", key)
+	}
+
+	active, expired, err := store.Impl().RetrieveUserAPIKeysWithExpired(ctx, user.ID, 2)
+	if err != nil || len(active) != 2 || len(expired) != 2 || expired[0].Name != "Expired 1" || expired[1].Name != "Expired 2" {
+		t.Errorf("Expected both active keys and the two most recently expired keys, got %d active and %+v expired (error: %v)", len(active), expired, err)
+	}
+	active, expired, err = store.Impl().RetrieveUserAPIKeysWithExpired(ctx, user.ID, 0)
+	if err != nil || len(active) != 2 || len(expired) != 0 {
+		t.Errorf("Expected both active keys and no expired keys with a zero limit, got %d active and %d expired (error: %v)", len(active), len(expired), err)
 	}
 
 	if len(viewModel.AuditEvents) == 0 {

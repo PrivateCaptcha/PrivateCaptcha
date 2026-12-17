@@ -94,6 +94,9 @@ func (s *QuerierStub) DeleteDeletedRecords(ctx context.Context, deletedAt pgtype
 func (s *QuerierStub) DeleteDifficultyRule(ctx context.Context, arg *dbgen.DeleteDifficultyRuleParams) (int64, error) {
 	return 0, s.Error
 }
+func (s *QuerierStub) DeleteExpiredAPIKeys(ctx context.Context, expiresAt pgtype.Timestamptz) ([]pgtype.UUID, error) {
+	return nil, s.Error
+}
 func (s *QuerierStub) DeleteExpiredCache(ctx context.Context) (int64, error) {
 	return 0, s.Error
 }
@@ -286,7 +289,7 @@ func (s *QuerierStub) GetSystemNotificationById(ctx context.Context, id int32) (
 func (s *QuerierStub) GetUserAPIKeyByName(ctx context.Context, arg *dbgen.GetUserAPIKeyByNameParams) (*dbgen.APIKey, error) {
 	return nil, s.Error
 }
-func (s *QuerierStub) GetUserAPIKeys(ctx context.Context, userID pgtype.Int4) ([]*dbgen.APIKey, error) {
+func (s *QuerierStub) GetUserAPIKeys(ctx context.Context, arg *dbgen.GetUserAPIKeysParams) ([]*dbgen.APIKey, error) {
 	return nil, s.Error
 }
 func (s *QuerierStub) GetUserAuditLogs(ctx context.Context, arg *dbgen.GetUserAuditLogsParams) ([]*dbgen.GetUserAuditLogsRow, error) {

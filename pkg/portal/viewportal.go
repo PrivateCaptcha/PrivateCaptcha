@@ -302,10 +302,28 @@ func (s *Server) BuildViewPortalPages() []ViewPortalPage {
 			Path:     p(common.SettingsEndpoint, common.TabEndpoint, common.APIKeysEndpoint),
 			Template: settingsAPIKeysTemplatePrefix + "tab.html",
 			ModelFunc: func(a AlertRenderContext) interface{} {
+				now := time.Now()
 				return &settingsAPIKeysRenderContext{
 					SettingsCommonRenderContext: settingsCommon(common.APIKeysEndpoint, a),
 					Keys:                        []*userAPIKey{viewStubAPIKey("Production Key"), viewStubAPIKey("Staging Key")},
-					Orgs:                        orgs,
+					ExpiredKeys: []*userAPIKey{
+						{
+							Name:       "Old reporting key",
+							ExpiresAt:  now.AddDate(0, 0, -2).Format("02 Jan 2006"),
+							LastUsedAt: now.AddDate(0, 0, -3).Format("02 Jan 2006"),
+							Scope:      apiKeyScopePortal,
+							ReadOnly:   true,
+							OrgName:    org.Name,
+							Expired:    true,
+						},
+						{
+							Name:      "Old staging key",
+							ExpiresAt: now.AddDate(0, 0, -14).Format("02 Jan 2006"),
+							Scope:     apiKeyScopePuzzle,
+							Expired:   true,
+						},
+					},
+					Orgs: orgs,
 				}
 			},
 		},
