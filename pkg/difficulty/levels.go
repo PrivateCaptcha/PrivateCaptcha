@@ -28,13 +28,12 @@ const (
 	defaultBackpressureTimeout    = 10 * time.Millisecond
 	propertyBackfillIntervalCount = 12
 
-	// Only fingerprints with network tracking enabled need a live bitmap (so we exepect [maxFingerprintNetworks / hour])
+	// Only fingerprints with network tracking enabled need a live bitmap.
 	maxFingerprintNetworks = 100_000
 	// MaxFingerprintSnapshotSize bounds the profiles returned by a single warmup query.
 	MaxFingerprintSnapshotSize = 100_000
 
-	// Allow several missed updates without charging a shared profile indefinitely for an old attack
-	// (meaning, our updater maintenance job runs every 30min + jitter so 3h of "missed updates")
+	// Allow missed refreshes without penalizing a shared profile indefinitely for an old attack.
 	fingerprintTTL = 6 * time.Hour
 	// Eight networks double the work, well above the allowance for ordinary movement
 	suspiciousPrefixes = 8

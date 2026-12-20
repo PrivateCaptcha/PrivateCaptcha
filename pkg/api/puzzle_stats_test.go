@@ -282,6 +282,8 @@ func TestRequestDifficultyRollups(t *testing.T) {
 	const propertyID = 400007
 	hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
 	next := hour.Add(5 * time.Minute)
+	unmeasured := hour.Add(time.Hour)
+	legacy := unmeasured.Add(5 * time.Minute)
 	record := func(at time.Time, level uint8) *common.AccessRecord {
 		return &common.AccessRecord{
 			UserID:     10,
@@ -294,11 +296,18 @@ func TestRequestDifficultyRollups(t *testing.T) {
 	// Split the first bucket across batches. Missing difficulty still counts as a request.
 	for _, batch := range [][]*common.AccessRecord{
 		{record(hour, 152), record(hour, 158)},
-		{record(hour, 170), record(hour, 0), record(next, 199)},
+		{record(hour, 170), record(hour, 0), record(next, 199), record(unmeasured, 0)},
 	} {
 		if err := ts.WriteAccessLogBatch(ctx, batch); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Older writers omit the difficulty column entirely.
+	if _, err := ts.Clickhouse.ExecContext(ctx, `
+INSERT INTO privatecaptcha.request_logs (user_id, org_id, property_id, timestamp)
+SELECT 10, 11, {property_id:UInt32}, {at:DateTime}`,
+		clickhouse.Named("property_id", uint32(propertyID)), clickhouse.DateNamed("at", legacy, clickhouse.Seconds)); err != nil {
+		t.Fatal(err)
 	}
 
 	check := func(table string, at time.Time, wantCount uint64, wantAvg float64) {
@@ -312,13 +321,17 @@ WHERE property_id = {property_id:UInt32} AND timestamp = {at:DateTime}`,
 			clickhouse.Named("property_id", uint32(propertyID)), clickhouse.DateNamed("at", at, clickhouse.Seconds)).Scan(&count, &avg); err != nil {
 			t.Fatal(err)
 		}
-		if count != wantCount || avg != wantAvg {
+		avgMatches := avg == wantAvg || math.IsNaN(avg) && math.IsNaN(wantAvg)
+		if count != wantCount || !avgMatches {
 			t.Errorf("%s at %s: count %d, average %v, want %d and %v", table, at, count, avg, wantCount, wantAvg)
 		}
 	}
 	check(db.AccessLogTableName5m, hour, 4, 160)
 	check(db.AccessLogTableName5m, next, 1, 199)
 	check(db.AccessLogTableName1h, hour, 5, 169.75)
+	check(db.AccessLogTableName5m, unmeasured, 1, math.NaN())
+	check(db.AccessLogTableName5m, legacy, 1, math.NaN())
+	check(db.AccessLogTableName1h, unmeasured, 2, math.NaN())
 }
 
 func TestPuzzleOutcomeCorrelation(t *testing.T) {
