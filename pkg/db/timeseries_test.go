@@ -105,7 +105,7 @@ func TestMemoryTimeSeriesRetrieveFingerprintStats(t *testing.T) {
 			IPPrefix:    prefix,
 		})
 	}
-	start := today.AddDate(0, 0, -7)
+	start := today.AddDate(0, 0, -3)
 	for i := range uint64(3) {
 		add(1, start, 10, 4, i)
 		add(1, today.Add(-time.Nanosecond), 10, 4, i)
@@ -136,9 +136,9 @@ func TestMemoryTimeSeriesRetrieveFingerprintStats(t *testing.T) {
 	}
 	want := map[uint64]common.FingerprintStats{
 		1: {
-			WeeklyPrefixes:   4,
-			WeeklyProperties: 2,
-			SuspiciousDays:   2,
+			HistoricalPrefixes:   4,
+			HistoricalProperties: 2,
+			SuspiciousDays:       2,
 		},
 		3: {
 			DailyPrefixes:   2,
@@ -170,10 +170,10 @@ func TestMemoryTimeSeriesRetrieveFingerprintStatsLimit(t *testing.T) {
 		add(id, now, 4)
 	}
 	add(6, now, 300)
-	// 28 weekly prefixes tie four today; 29 should outrank them.
+	// Twelve historical prefixes tie four today; thirteen should outrank them.
 	yesterday := now.AddDate(0, 0, -1)
-	add(7, yesterday, 28)
-	add(8, yesterday, 29)
+	add(7, yesterday, 12)
+	add(8, yesterday, 13)
 	if err := ts.WriteAccessLogBatch(t.Context(), records); err != nil {
 		t.Fatal(err)
 	}
@@ -195,9 +195,9 @@ func TestMemoryTimeSeriesRetrieveFingerprintStatsLimit(t *testing.T) {
 			DailyProperties: 256,
 		},
 		8: {
-			WeeklyPrefixes:   29,
-			WeeklyProperties: 29,
-			SuspiciousDays:   1,
+			HistoricalPrefixes:   13,
+			HistoricalProperties: 13,
+			SuspiciousDays:       1,
 		},
 	}
 	if !maps.Equal(got, want) {
@@ -217,6 +217,10 @@ func TestMemoryTimeSeriesRetrieveFingerprintStatsErrors(t *testing.T) {
 		{
 			Limit:              1,
 			SuspiciousPrefixes: 2,
+		},
+		{
+			Limit:              1,
+			SuspiciousPrefixes: 98,
 		},
 	} {
 		if _, err := ts.RetrieveFingerprintStats(t.Context(), now, query); !errors.Is(err, ErrInvalidInput) {

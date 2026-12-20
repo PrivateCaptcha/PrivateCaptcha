@@ -57,10 +57,9 @@ func (a *SelfHostingAlgorithm) Difficulty(
 	)
 }
 
-// Both stores use the same cutoffs as the scorer. Once a count earns the maximum score, returning a larger
-// number adds no information. Weekly counts need seven times the daily limits because we divide them by seven.
+// The historical prefix cap must match the uniqUpTo state in ClickHouse: 32 networks/day * 3 days.
 const (
-	FingerprintHistoryDays       = 7
+	FingerprintHistoryDays       = 3
 	FingerprintPrefixAllowance   = 2
 	FingerprintPropertyAllowance = 1
 	fingerprintPrefixDoublings   = 4
@@ -97,28 +96,24 @@ func FingerprintDifficulty(stats common.FingerprintStats) float64 {
 		propertyCap   = 4.0
 		propertySlope = propertyCap / fingerprintPropertyDoublings
 
-		// Repeated rotation can add up to four levels, just like visiting many sites. Together they can only
+		// Repeated rotation can add up to three levels. Together with property spread it can only
 		// raise the total from 16 to 20 levels. That limits the cost for shared profiles to 2^(20/8) ~ 5.66x.
-		persistenceCap = 4
-		totalCap       = networkCap + propertyCap
+		totalCap = networkCap + propertyCap
 	)
 
-	// Use the last week so rotation still costs work on the first request today. Count each network or property
-	// once across the week and divide by seven, including quiet days. A past burst then needs seven times today's
-	// spread to have the same effect. Take the larger score so revisiting the same networks does not pay twice.
-	weeklyPrefixes := float64(stats.WeeklyPrefixes) / FingerprintHistoryDays
+	// Count each network or property once across the completed days and include quiet days in the divisor.
+	// Take the larger score so revisiting the same networks does not pay twice.
+	historicalPrefixes := float64(stats.HistoricalPrefixes) / FingerprintHistoryDays
 	daily := spreadLevels(float64(stats.DailyPrefixes), FingerprintPrefixAllowance, networkSlope, networkCap)
-	weekly := spreadLevels(weeklyPrefixes, FingerprintPrefixAllowance, networkSlope, networkCap)
+	historical := spreadLevels(historicalPrefixes, FingerprintPrefixAllowance, networkSlope, networkCap)
 
-	// Reusing the same eight networks on five days looks like a single day in the weekly count. So count days
-	// with at least eight networks separately: that is where the work doubles, well above ordinary movement.
-	// Each such day adds one level at 32 networks today, half a level at eight and nothing at two. This only
-	// increases the cost of rotation seen today. Stop at four days because that already covers most of the week.
-	persistence := float64(min(stats.SuspiciousDays, persistenceCap)) * daily / networkCap
+	// Reusing the same networks on multiple days does not increase the historical count. Each suspicious day
+	// adds one level at 32 networks today, half a level at eight and nothing at two.
+	persistence := float64(min(stats.SuspiciousDays, FingerprintHistoryDays)) * daily / networkCap
 
-	properties := max(float64(stats.DailyProperties), float64(stats.WeeklyProperties)/FingerprintHistoryDays)
+	properties := max(float64(stats.DailyProperties), float64(stats.HistoricalProperties)/FingerprintHistoryDays)
 	propertyLevels := spreadLevels(properties, FingerprintPropertyAllowance, propertySlope, propertyCap)
-	return min(totalCap, max(daily, weekly)+persistence+propertyLevels)
+	return min(totalCap, max(daily, historical)+persistence+propertyLevels)
 }
 
 func spreadLevels(count, allowance, levelsPerDoubling, maxLevels float64) float64 {

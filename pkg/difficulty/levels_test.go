@@ -82,11 +82,11 @@ func TestFingerprintDifficulty(t *testing.T) {
 	large := common.FingerprintStats{
 		DailyPrefixes:   256,
 		DailyProperties: 1024,
-		SuspiciousDays:  7,
+		SuspiciousDays:  3,
 	}
 	overlapping := common.FingerprintStats{
-		DailyPrefixes:  8,
-		WeeklyPrefixes: 56,
+		DailyPrefixes:      8,
+		HistoricalPrefixes: 24,
 	}
 	for _, tc := range []struct {
 		name   string
@@ -100,8 +100,8 @@ func TestFingerprintDifficulty(t *testing.T) {
 		{"twice the work", common.FingerprintStats{DailyPrefixes: 8}, dbgen.DifficultyGrowthMedium, 108},
 		{"one target attack", common.FingerprintStats{DailyPrefixes: 100}, dbgen.DifficultyGrowthMedium, 116},
 		{"no network", common.FingerprintStats{DailyProperties: 16}, dbgen.DifficultyGrowthMedium, 102},
-		{"weekly properties", common.FingerprintStats{WeeklyProperties: 112}, dbgen.DifficultyGrowthMedium, 102},
-		{"weekly spread", common.FingerprintStats{WeeklyPrefixes: 56}, dbgen.DifficultyGrowthMedium, 108},
+		{"historical properties", common.FingerprintStats{HistoricalProperties: 48}, dbgen.DifficultyGrowthMedium, 102},
+		{"historical spread", common.FingerprintStats{HistoricalPrefixes: 24}, dbgen.DifficultyGrowthMedium, 108},
 		{"overlap", overlapping, dbgen.DifficultyGrowthMedium, 108},
 		{"slow capped", large, dbgen.DifficultyGrowthSlow, 120},
 		{"fast capped", large, dbgen.DifficultyGrowthFast, 120},
@@ -132,23 +132,23 @@ func TestFingerprintDifficulty(t *testing.T) {
 
 func TestFingerprintDifficultyPersistence(t *testing.T) {
 	for _, tc := range []struct {
-		name              string
-		today, week, days uint32
-		want              float64
+		name                 string
+		today, history, days uint32
+		want                 float64
 	}{
-		{"ordinary today", 2, 8, 7, 0},
-		{"weekly baseline only", 0, 56, 4, 8},
+		{"ordinary today", 2, 6, 0, 0},
+		{"historical baseline only", 0, 24, 3, 8},
 		{"same eight networks again", 8, 8, 1, 8.5},
 		{"second severe day", 32, 32, 1, 17},
-		{"weekly baseline with milder recurrence", 8, 112, 3, 13.5},
-		{"four day bonus limit", 16, 16, 7, 15},
-		{"maximum without property spread", 32, 32, 4, 20},
+		{"historical baseline with milder recurrence", 8, 48, 3, 13.5},
+		{"three day bonus limit", 16, 16, 4, 14.25},
+		{"maximum without property spread", 32, 32, 3, 19},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := FingerprintDifficulty(common.FingerprintStats{
-				DailyPrefixes:  tc.today,
-				WeeklyPrefixes: tc.week,
-				SuspiciousDays: tc.days,
+				DailyPrefixes:      tc.today,
+				HistoricalPrefixes: tc.history,
+				SuspiciousDays:     tc.days,
 			})
 			if got != tc.want {
 				t.Errorf("fingerprint levels = %v, want %v", got, tc.want)

@@ -12,9 +12,12 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/difficulty"
 )
 
-// Only days above the normal network allowance can count as suspicious
+const historicalPrefixCap = difficulty.FingerprintDailyPrefixCap * difficulty.FingerprintHistoryDays
+
+// uniqUpTo(N) reports N+1 for any larger count, so it cannot distinguish higher thresholds.
 func validFingerprintQuery(ctx context.Context, q common.FingerprintQueryParams) bool {
-	if q.Limit <= 0 || q.Limit > difficulty.MaxFingerprintSnapshotSize || q.SuspiciousPrefixes <= difficulty.FingerprintPrefixAllowance {
+	if q.Limit <= 0 || q.Limit > difficulty.MaxFingerprintSnapshotSize ||
+		q.SuspiciousPrefixes <= difficulty.FingerprintPrefixAllowance || q.SuspiciousPrefixes > historicalPrefixCap+1 {
 		slog.ErrorContext(ctx, "Invalid fingerprint stats query", "limit", q.Limit,
 			"suspicious_prefixes", q.SuspiciousPrefixes, common.ErrAttr(ErrInvalidInput))
 		return false
@@ -36,8 +39,7 @@ func (ts *TimeSeriesDB) RetrieveFingerprintStats(ctx context.Context, now time.T
 	}
 
 	// FINAL combines batches for each fingerprint and day before we count suspicious days.
-	// Group in table order so ClickHouse can release finished groups instead of holding the whole week in memory.
-	// Match the 64-row granules: high-spread profiles have large uniq states before the count caps apply.
+	// Group in table order so ClickHouse can release finished groups instead of holding all profiles in memory.
 	// ClickHouse 26.1 treats native parameters named "limit" and "offset" as settings
 	const query = `
 WITH {today:Date} AS d,
@@ -45,22 +47,23 @@ WITH {today:Date} AS d,
     {prefix_allowance:UInt32} AS allowed_prefixes,
     {property_allowance:UInt32} AS allowed_properties,
     {prefix_cap:UInt32} AS prefix_cap,
+    prefix_cap * history_days AS historical_prefix_cap,
     {property_cap:UInt32} AS property_cap
 SELECT fingerprint,
-    toUInt32(least(uniqMergeIf(ip_uniq, issued_on = d), prefix_cap)) AS daily_prefixes,
-    toUInt32(least(uniqMergeIf(ip_uniq, issued_on < d), prefix_cap * history_days)) AS weekly_prefixes,
+    toUInt32(least(uniqUpToMergeIf(historical_prefix_cap)(ip_uniq, issued_on = d), prefix_cap)) AS daily_prefixes,
+    toUInt32(least(uniqUpToMergeIf(historical_prefix_cap)(ip_uniq, issued_on < d), historical_prefix_cap)) AS historical_prefixes,
     toUInt32(least(uniqMergeIf(property_uniq, issued_on = d), property_cap)) AS daily_properties,
-    toUInt32(least(uniqMergeIf(property_uniq, issued_on < d), property_cap * history_days)) AS weekly_properties,
+    toUInt32(least(uniqMergeIf(property_uniq, issued_on < d), property_cap * history_days)) AS historical_properties,
     toUInt32(countIf(issued_on < d AND finalizeAggregation(ip_uniq) >= {suspicious:UInt32})) AS suspicious_days
 FROM privatecaptcha.puzzle_stats_fingerprint_issued_daily FINAL
 WHERE issued_on BETWEEN d - history_days AND d AND fingerprint != 0
 GROUP BY fingerprint
-HAVING daily_prefixes > allowed_prefixes OR weekly_prefixes > allowed_prefixes * history_days
-    OR daily_properties > allowed_properties OR weekly_properties > allowed_properties * history_days
+HAVING daily_prefixes > allowed_prefixes OR historical_prefixes > allowed_prefixes * history_days
+    OR daily_properties > allowed_properties OR historical_properties > allowed_properties * history_days
     OR suspicious_days > 0
-ORDER BY greatest(daily_prefixes * history_days, weekly_prefixes) DESC,
-    daily_prefixes DESC, weekly_prefixes DESC, suspicious_days DESC,
-    daily_properties DESC, weekly_properties DESC, fingerprint
+ORDER BY greatest(daily_prefixes * history_days, historical_prefixes) DESC,
+    daily_prefixes DESC, historical_prefixes DESC, suspicious_days DESC,
+    daily_properties DESC, historical_properties DESC, fingerprint
 LIMIT {fingerprint_limit:UInt64}
 SETTINGS max_threads = 1, max_block_size = 64,
     optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 1048576,
@@ -88,8 +91,8 @@ SETTINGS max_threads = 1, max_block_size = 64,
 	for rows.Next() {
 		var id common.TFingerprint
 		var stats common.FingerprintStats
-		if err := rows.Scan(&id, &stats.DailyPrefixes, &stats.WeeklyPrefixes,
-			&stats.DailyProperties, &stats.WeeklyProperties, &stats.SuspiciousDays); err != nil {
+		if err := rows.Scan(&id, &stats.DailyPrefixes, &stats.HistoricalPrefixes,
+			&stats.DailyProperties, &stats.HistoricalProperties, &stats.SuspiciousDays); err != nil {
 			slog.ErrorContext(ctx, "Failed to read row from fingerprint stats query", common.ErrAttr(err))
 			return nil, err
 		}
@@ -116,8 +119,8 @@ func (m *MemoryTimeSeries) RetrieveFingerprintStats(ctx context.Context, now tim
 	}
 
 	today := now.UTC().Truncate(24 * time.Hour)
-	weekStart := today.AddDate(0, 0, -difficulty.FingerprintHistoryDays)
-	records := m.fingerprintRecords(weekStart, today.AddDate(0, 0, 1))
+	historyStart := today.AddDate(0, 0, -difficulty.FingerprintHistoryDays)
+	records := m.fingerprintRecords(historyStart, today.AddDate(0, 0, 1))
 	if err := ctx.Err(); err != nil {
 		slog.ErrorContext(ctx, "Fingerprint stats query interrupted after collecting records", common.ErrAttr(err))
 		return nil, err
@@ -139,7 +142,7 @@ func (m *MemoryTimeSeries) RetrieveFingerprintStats(ctx context.Context, now tim
 		}
 		profile := fingerprintProfile{
 			id:               id,
-			FingerprintStats: memoryFingerprintStats(records[:n], weekStart, today, q.SuspiciousPrefixes),
+			FingerprintStats: memoryFingerprintStats(records[:n], historyStart, today, q.SuspiciousPrefixes),
 		}
 		records = records[n:]
 		if !profile.qualifies() {
@@ -167,15 +170,15 @@ type fingerprintProfile struct {
 
 func (p fingerprintProfile) qualifies() bool {
 	return p.DailyPrefixes > difficulty.FingerprintPrefixAllowance ||
-		p.WeeklyPrefixes > difficulty.FingerprintPrefixAllowance*difficulty.FingerprintHistoryDays ||
+		p.HistoricalPrefixes > difficulty.FingerprintPrefixAllowance*difficulty.FingerprintHistoryDays ||
 		p.DailyProperties > difficulty.FingerprintPropertyAllowance ||
-		p.WeeklyProperties > difficulty.FingerprintPropertyAllowance*difficulty.FingerprintHistoryDays ||
+		p.HistoricalProperties > difficulty.FingerprintPropertyAllowance*difficulty.FingerprintHistoryDays ||
 		p.SuspiciousDays > 0
 }
 
-// Compare both windows in weekly units to preserve the scorer's network ordering without division or logarithms.
+// Scale today's count to the history window to compare network spread without rounding.
 func (p fingerprintProfile) networkRank() uint32 {
-	return max(p.DailyPrefixes*difficulty.FingerprintHistoryDays, p.WeeklyPrefixes)
+	return max(p.DailyPrefixes*difficulty.FingerprintHistoryDays, p.HistoricalPrefixes)
 }
 
 func topFingerprintProfiles(profiles []fingerprintProfile, limit int) []fingerprintProfile {
@@ -187,10 +190,10 @@ func topFingerprintProfiles(profiles []fingerprintProfile, limit int) []fingerpr
 		return cmp.Or(
 			cmp.Compare(b.networkRank(), a.networkRank()),
 			cmp.Compare(b.DailyPrefixes, a.DailyPrefixes),
-			cmp.Compare(b.WeeklyPrefixes, a.WeeklyPrefixes),
+			cmp.Compare(b.HistoricalPrefixes, a.HistoricalPrefixes),
 			cmp.Compare(b.SuspiciousDays, a.SuspiciousDays),
 			cmp.Compare(b.DailyProperties, a.DailyProperties),
-			cmp.Compare(b.WeeklyProperties, a.WeeklyProperties),
+			cmp.Compare(b.HistoricalProperties, a.HistoricalProperties),
 			cmp.Compare(a.id, b.id),
 		)
 	})
@@ -217,13 +220,13 @@ func addCappedDistinct[T comparable](set map[T]struct{}, value T, limit int) {
 	}
 }
 
-func memoryFingerprintStats(records []*common.AccessRecord, weekStart, today time.Time, suspiciousPrefixes uint32) common.FingerprintStats {
+func memoryFingerprintStats(records []*common.AccessRecord, historyStart, today time.Time, suspiciousPrefixes uint32) common.FingerprintStats {
 	type network struct {
 		family uint8
 		prefix uint64
 	}
-	dailyPrefixes, weeklyPrefixes := make(map[network]struct{}), make(map[network]struct{})
-	dailyProperties, weeklyProperties := make(map[int32]struct{}), make(map[int32]struct{})
+	dailyPrefixes, historicalPrefixes := make(map[network]struct{}), make(map[network]struct{})
+	dailyProperties, historicalProperties := make(map[int32]struct{}), make(map[int32]struct{})
 	var prefixesByDay [difficulty.FingerprintHistoryDays]map[network]struct{}
 	for _, r := range records {
 		knownIP := r.IPFamily == 4 || r.IPFamily == 6
@@ -239,24 +242,24 @@ func memoryFingerprintStats(records []*common.AccessRecord, weekStart, today tim
 			continue
 		}
 
-		addCappedDistinct(weeklyProperties, r.PropertyID, difficulty.FingerprintDailyPropertyCap*difficulty.FingerprintHistoryDays)
+		addCappedDistinct(historicalProperties, r.PropertyID, difficulty.FingerprintDailyPropertyCap*difficulty.FingerprintHistoryDays)
 		if !knownIP {
 			continue
 		}
-		addCappedDistinct(weeklyPrefixes, prefix, difficulty.FingerprintDailyPrefixCap*difficulty.FingerprintHistoryDays)
+		addCappedDistinct(historicalPrefixes, prefix, historicalPrefixCap)
 
-		// Recurrence still matters after the weekly union has saturated
-		day := int(r.Timestamp.Sub(weekStart) / (24 * time.Hour))
+		// Recurrence still matters after the historical union has saturated.
+		day := int(r.Timestamp.Sub(historyStart) / (24 * time.Hour))
 		if prefixesByDay[day] == nil {
 			prefixesByDay[day] = make(map[network]struct{})
 		}
 		addCappedDistinct(prefixesByDay[day], prefix, int(suspiciousPrefixes))
 	}
 	stats := common.FingerprintStats{
-		DailyPrefixes:    uint32(len(dailyPrefixes)),
-		WeeklyPrefixes:   uint32(len(weeklyPrefixes)),
-		DailyProperties:  uint32(len(dailyProperties)),
-		WeeklyProperties: uint32(len(weeklyProperties)),
+		DailyPrefixes:        uint32(len(dailyPrefixes)),
+		HistoricalPrefixes:   uint32(len(historicalPrefixes)),
+		DailyProperties:      uint32(len(dailyProperties)),
+		HistoricalProperties: uint32(len(historicalProperties)),
 	}
 	for _, prefixes := range prefixesByDay {
 		if len(prefixes) >= int(suspiciousPrefixes) {

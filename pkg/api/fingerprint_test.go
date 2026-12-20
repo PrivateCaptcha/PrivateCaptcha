@@ -227,7 +227,7 @@ func TestFingerprintStats(t *testing.T) {
 	now := today.In(time.FixedZone("west", -7*3600))
 	fp := uint64(1<<63) | common.RandomFingerprint()
 	sites, recurring, neutral := common.RandomFingerprint(), common.RandomFingerprint(), common.RandomFingerprint()
-	weekly, expired, stub := common.RandomFingerprint(), common.RandomFingerprint(), common.RandomFingerprint()
+	historical, expired, stub := common.RandomFingerprint(), common.RandomFingerprint(), common.RandomFingerprint()
 	var records []*common.AccessRecord
 	add := func(id uint64, days int, property int32, family uint8, prefix uint64) {
 		at := today.AddDate(0, 0, -days)
@@ -248,38 +248,50 @@ func TestFingerprintStats(t *testing.T) {
 	for i := range 8 {
 		add(fp, 0, 8900, 4, uint64(i))
 		add(fp, 1, 8900, 4, uint64(i))
-		add(fp, 7, 8901, 4, uint64(i))
-		add(fp, 8, 8902, 6, uint64(i))
+		add(fp, 3, 8901, 4, uint64(i))
+		add(fp, 4, 8902, 6, uint64(i))
 		add(recurring, 3, 8900, 4, uint64(i))
-		add(weekly, 1+i%7, int32(8900+i), 0, 0)
-		add(expired, 8, 8900, 4, uint64(i))
+		add(historical, 1+i%3, int32(8900+i), 0, 0)
+		add(expired, 4, 8900, 4, uint64(i))
 		add(stub, 0, 8900, 4, uint64(i))
 		add(0, 0, 8900, 4, uint64(i))
 	}
 	add(fp, 0, 8900, 6, 0)
 	add(fp, 0, 8901, 0, 0)
-	add(fp, 7, 8902, 6, 0)
+	add(fp, 3, 8902, 6, 0)
 	add(sites, 0, 8900, 0, 0)
 	add(sites, 0, 8901, 0, 0)
 	add(neutral, 0, 8900, 4, 1)
 	add(neutral, 0, 8900, 4, 2)
-	add(expired, 9, 8900, 4, 1)
+	add(expired, 5, 8900, 4, 1)
+
+	// Each day exceeds the daily cap, but their union is one short of the historical cap.
+	overlap := common.RandomFingerprint()
+	for i := range uint64(48) {
+		add(overlap, 2, 8900, 4, i)
+		add(overlap, 3, 8900, 4, i+47)
+	}
 
 	want := map[uint64]common.FingerprintStats{
 		fp: {
-			DailyPrefixes:    9,
-			WeeklyPrefixes:   9,
-			DailyProperties:  2,
-			WeeklyProperties: 3,
-			SuspiciousDays:   2,
+			DailyPrefixes:        9,
+			HistoricalPrefixes:   9,
+			DailyProperties:      2,
+			HistoricalProperties: 3,
+			SuspiciousDays:       2,
 		},
 		sites: {DailyProperties: 2},
 		recurring: {
-			WeeklyPrefixes:   8,
-			WeeklyProperties: 1,
-			SuspiciousDays:   1,
+			HistoricalPrefixes:   8,
+			HistoricalProperties: 1,
+			SuspiciousDays:       1,
 		},
-		weekly: {WeeklyProperties: 8},
+		historical: {HistoricalProperties: 8},
+		overlap: {
+			HistoricalPrefixes:   95,
+			HistoricalProperties: 1,
+			SuspiciousDays:       2,
+		},
 	}
 	for _, store := range fingerprintStores() {
 		// Split dates over several inserts, including a retry. The result must not depend on background part merges.
@@ -291,7 +303,7 @@ func TestFingerprintStats(t *testing.T) {
 		if ts, ok := store.(*db.TimeSeriesDB); ok {
 			// Check ingestion directly: the snapshot query filters out old rows independently.
 			assertFingerprintCounts(t, ctx, ts, "issued_on = {day:Date} AND fingerprint = {id:UInt64}", []any{
-				clickhouse.Named("day", today.AddDate(0, 0, -9).Format(time.DateOnly)),
+				clickhouse.Named("day", today.AddDate(0, 0, -5).Format(time.DateOnly)),
 				clickhouse.Named("id", expired),
 			}, 0, 0)
 		}
@@ -315,7 +327,7 @@ func TestFingerprintStats(t *testing.T) {
 		}
 		query.SuspiciousPrefixes = 9
 		got, err = store.RetrieveFingerprintStats(ctx, today.Add(-time.Nanosecond), query)
-		if err != nil || got[fp].DailyPrefixes != 8 || got[fp].WeeklyPrefixes != 16 || got[fp].SuspiciousDays != 1 {
+		if err != nil || got[fp].DailyPrefixes != 8 || got[fp].HistoricalPrefixes != 16 || got[fp].SuspiciousDays != 1 {
 			t.Errorf("%T before UTC midnight: %+v, %v", store, got[fp], err)
 		}
 	}
@@ -327,7 +339,7 @@ func TestFingerprintWarmup(t *testing.T) {
 	}
 	ctx := t.Context()
 	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
-	high, low, weekly := common.RandomFingerprint(), common.RandomFingerprint(), common.RandomFingerprint()
+	high, low, historical := common.RandomFingerprint(), common.RandomFingerprint(), common.RandomFingerprint()
 	var records []*common.AccessRecord
 	add := func(id uint64, at time.Time, count int) {
 		for i := range count {
@@ -347,7 +359,7 @@ func TestFingerprintWarmup(t *testing.T) {
 	add(high, yesterday, 300)
 	add(low, now, 4)
 	add(low, yesterday, 4)
-	add(weekly, yesterday, 300)
+	add(historical, yesterday, 300)
 	for _, store := range fingerprintStores() {
 		if err := store.WriteAccessLogBatch(ctx, records); err != nil {
 			t.Fatal(err)
@@ -357,13 +369,13 @@ func TestFingerprintWarmup(t *testing.T) {
 			SuspiciousPrefixes: 8,
 		}
 		top, err := store.RetrieveFingerprintStats(ctx, now, query)
-		if err != nil || len(top) != 1 || top[high].DailyPrefixes != 32 || top[high].WeeklyPrefixes != 224 {
+		if err != nil || len(top) != 1 || top[high].DailyPrefixes != 32 || top[high].HistoricalPrefixes != 96 {
 			t.Fatalf("%T top profile = %+v, %v", store, top, err)
 		}
 		// Yesterday's saturated profile loses the tie to high but outranks four networks today.
 		query.Limit = 2
 		top, err = store.RetrieveFingerprintStats(ctx, now, query)
-		if err != nil || len(top) != 2 || top[weekly].WeeklyPrefixes != 224 || top[high].DailyPrefixes != 32 {
+		if err != nil || len(top) != 2 || top[historical].HistoricalPrefixes != 96 || top[high].DailyPrefixes != 32 {
 			t.Fatalf("%T top two profiles = %+v, %v", store, top, err)
 		}
 		levels := difficulty.NewLevels(store, 1, time.Minute)
@@ -409,7 +421,7 @@ func TestFingerprintWarmup(t *testing.T) {
 			t.Fatal(err)
 		}
 		if request(high) != base+16 || request(low) != base {
-			t.Errorf("%T did not replace daily counts with the weekly baseline at midnight", store)
+			t.Errorf("%T did not replace daily counts with the historical baseline at midnight", store)
 		}
 	}
 }
@@ -422,22 +434,23 @@ func TestFingerprintSnapshotHighCardinality(t *testing.T) {
 	ctx := t.Context()
 	// Future partitions isolate the workload from live snapshots and TTL merges.
 	asOf := time.Now().UTC().AddDate(0, 0, 14)
-	// Each day adds 150k candidates that touched two properties but are neutral across the week.
-	// LIMIT alone cannot bound GROUP BY.
-	for day := 1; day <= 7; day++ {
+	// Each completed day adds 350k candidates that touched two properties but are neutral across the window.
+	// Split them across batches to bound insert memory and exercise reads from unmerged parts.
+	for batch := range 4 * difficulty.FingerprintHistoryDays {
+		day := 1 + batch%difficulty.FingerprintHistoryDays
 		if _, err := ts.Clickhouse.ExecContext(ctx, `
 INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
-SELECT {day:Date}, {fingerprint_offset:UInt64} + id, uniqState(toInt32(1 + number % 2)), uniqState(toUInt8(4), id)
-FROM (SELECT intDiv(number, 2) AS id, number FROM numbers(300000))
+SELECT {day:Date}, {fingerprint_offset:UInt64} + id, uniqState(toInt32(1 + number % 2)), uniqUpToState(96)(toUInt8(4), id)
+FROM (SELECT intDiv(number, 2) AS id, number FROM numbers(175000))
 GROUP BY id SETTINGS max_threads = 2`,
 			clickhouse.Named("day", asOf.AddDate(0, 0, -day).Format(time.DateOnly)),
-			clickhouse.Named("fingerprint_offset", uint64(day*150_000))); err != nil {
+			clickhouse.Named("fingerprint_offset", uint64((batch+1)*87_500))); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := ts.Clickhouse.ExecContext(ctx, `
 INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
-SELECT {day:Date}, id, uniqState(toInt32(1)), uniqState(toUInt8(4), number)
+SELECT {day:Date}, id, uniqState(toInt32(1)), uniqUpToState(96)(toUInt8(4), number)
 FROM (SELECT 1 + intDiv(number, 8) AS id, number FROM numbers(40000))
 GROUP BY id`, clickhouse.Named("day", asOf.Format(time.DateOnly))); err != nil {
 		t.Fatal(err)
@@ -472,12 +485,12 @@ func TestFingerprintSnapshotHighSpread(t *testing.T) {
 	}
 	ctx := t.Context()
 	asOf := time.Now().UTC().AddDate(0, 0, 28)
-	// Each of 1,024 profiles has 1,024 distinct prefixes per day, before the query caps the counts.
+	// Split equal traffic between 1,024 profiles with 1,024 networks each and 16 with 65,536 each per day.
 	for day := 0; day <= difficulty.FingerprintHistoryDays; day++ {
 		if _, err := ts.Clickhouse.ExecContext(ctx, `
 INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
-SELECT {day:Date}, id, uniqState(toInt32(1)), uniqState(toUInt8(4), number)
-FROM (SELECT 1 + number % 1024 AS id, number FROM numbers(1048576))
+SELECT {day:Date}, id, uniqState(toInt32(1)), uniqUpToState(96)(toUInt8(4), number)
+FROM (SELECT if(number < 1048576, 1 + number % 1024, 1025 + number % 16) AS id, number FROM numbers(2097152))
 GROUP BY id SETTINGS max_threads = 2`, clickhouse.Named("day", asOf.AddDate(0, 0, -day).Format(time.DateOnly))); err != nil {
 			t.Fatal(err)
 		}
@@ -490,16 +503,16 @@ GROUP BY id SETTINGS max_threads = 2`, clickhouse.Named("day", asOf.AddDate(0, 0
 		t.Fatal(err)
 	}
 	want := common.FingerprintStats{
-		DailyPrefixes:    32,
-		WeeklyPrefixes:   224,
-		DailyProperties:  1,
-		WeeklyProperties: 1,
-		SuspiciousDays:   7,
+		DailyPrefixes:        32,
+		HistoricalPrefixes:   96,
+		DailyProperties:      1,
+		HistoricalProperties: 1,
+		SuspiciousDays:       3,
 	}
-	if len(got) != 1024 {
-		t.Fatalf("got %d profiles, want 1024", len(got))
+	if len(got) != 1040 {
+		t.Fatalf("got %d profiles, want 1040", len(got))
 	}
-	for id := uint64(1); id <= 1024; id++ {
+	for id := uint64(1); id <= 1040; id++ {
 		if got[id] != want {
 			t.Fatalf("fingerprint %d = %+v, want %+v", id, got[id], want)
 		}

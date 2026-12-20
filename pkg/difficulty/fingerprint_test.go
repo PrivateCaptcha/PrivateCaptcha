@@ -3,6 +3,7 @@ package difficulty
 import (
 	"context"
 	"errors"
+	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -124,8 +125,8 @@ func TestFingerprintLocalWindowAcrossMidnight(t *testing.T) {
 					return map[uint64]common.FingerprintStats{id: {DailyPrefixes: 8}}, nil
 				}
 				return map[uint64]common.FingerprintStats{id: {
-					WeeklyPrefixes: 8,
-					SuspiciousDays: 1,
+					HistoricalPrefixes: 8,
+					SuspiciousDays:     1,
 				}}, nil
 			},
 		}
@@ -158,6 +159,6 @@ func TestFingerprintLocalWindowAcrossMidnight(t *testing.T) {
 		refresh()
 		check(8.5) // Yesterday is now a suspicious day while the local bitmap is live
 		time.Sleep(25 * time.Minute)
-		check(0) // The weekly union alone is below the allowance
+		check(4 * math.Log2(4.0/3)) // Only the eight networks over three completed days remain.
 	})
 }

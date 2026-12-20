@@ -11,7 +11,7 @@ flowchart LR
     O -->|sealed day: INSERT SELECT| N[puzzle_stats_finalized<br/>Null fan-out]
     N -->|MV| IPD[ip_daily<br/>TTL 1 year]
     N -->|MV| UAD[user_agent_daily<br/>TTL 1 year]
-    R -->|MV by issuance day| FD[fingerprint_issued_daily<br/>TTL 8 days]
+    R -->|MV by issuance day| FD[fingerprint_issued_daily<br/>TTL 4 days]
     IPD -->|sealed month: INSERT SELECT| IPM[ip_monthly<br/>TTL 3 years]
     UAD -->|sealed month: INSERT SELECT| UAM[user_agent_monthly<br/>TTL 3 years]
 ```
@@ -20,16 +20,7 @@ flowchart LR
 
 ## Effective puzzle difficulty
 
-`request_logs_5m` and `request_logs_1h` store the average logical difficulty returned by `DifficultyEx` after applying rules and traffic adjustments, before challenge-specific encoding. Stub backfills and older writers supply no measurement (zero). They contribute to `count` only. A bucket with no measurements returns `NaN`.
-
-Use `avgMerge` on either table to weight each measured request equally across batches and time buckets:
-
-```sql
-SELECT property_id, timestamp, sum(count) AS requests, avgMerge(avg_difficulty) AS difficulty
-FROM privatecaptcha.request_logs_1h
-GROUP BY property_id, timestamp
-ORDER BY timestamp DESC;
-```
+Use `avgMerge(avg_difficulty)` on `request_logs_5m` or `request_logs_1h` for average difficulty before challenge encoding. Missing values (zero) count as requests but are excluded from the average. A bucket with no measurements returns `NaN`.
 
 ## Finalization
 
@@ -74,11 +65,7 @@ The total is a recovery heuristic, not proof that every dimension is complete.
 
 Set `PC_FINGERPRINT_HEADER` to a trusted proxy's client profile header (e.g. JA4) and `PC_RATE_LIMIT_HEADER` to its client IP header. Changes to `PC_RATE_LIMIT_HEADER` require a restart.
 
-[Migration 000022](../pkg/db/migrations/clickhouse/000022_fingerprint_issuance.up.sql) counts distinct networks and properties per fingerprint directly from `request_logs`. The eight-day TTL keeps today and the seven complete UTC days used by the [difficulty scorer](../pkg/difficulty/algorithm.go). The materialized view rejects older issuances.
-
-Each successful warmup replaces the historical snapshot with up to 100,000 profiles. Live network observations stay in a separate cache of up to 100,000 fingerprints for one hour from the first observation. Warmup does not clear this cache or the per-user request-rate buckets.
-
-When more profiles qualify than fit in the snapshot, ClickHouse ranks them by `max(7 * daily_prefixes, weekly_prefixes)`, favoring more networks today on ties. This compares both windows on the same scale using integer arithmetic. For example, if one slot remains, a profile seen on 56 networks over the previous seven days and none today outranks one seen on just four networks today (56 vs. 28). This keeps the stronger history available for the first request after midnight.
+The [difficulty scorer](../pkg/difficulty/algorithm.go) uses distinct networks and properties per fingerprint for today and the previous three complete UTC days.
 
 ## Deletion Invariants
 
