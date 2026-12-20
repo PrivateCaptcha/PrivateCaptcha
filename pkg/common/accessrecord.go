@@ -72,12 +72,13 @@ type AccessRecord struct {
 	Timestamp    time.Time
 	PuzzleID     uint64
 	ExpiresAt    time.Time
-	IPFamily     uint8
 	IPPrefix     uint64
 	Browser      string
-	BrowserMajor uint16
 	OS           string
 	Device       string
+	BrowserMajor uint16
+	IPFamily     uint8
+	TrackNetwork bool
 }
 
 type VerifyRecord struct {

@@ -1,6 +1,6 @@
 # ClickHouse Puzzle Statistics
 
-Puzzle statistics are partitioned by the puzzle's UTC expiration date, not by arrival time. So we don't match `request_logs_1d` and `verify_logs_1d` exactly, but this allows to know when the cohort is closed and to do retry-safe replacement of one complete source partition.
+Puzzle outcomes are partitioned by UTC expiration date. This lets us close a cohort and retry publication of one complete partition. Fingerprint spread uses UTC issuance date so active attacks are visible before expiration.
 
 ## Current Flow
 
@@ -11,7 +11,7 @@ flowchart LR
     O -->|sealed day: INSERT SELECT| N[puzzle_stats_finalized<br/>Null fan-out]
     N -->|MV| IPD[ip_daily<br/>TTL 1 year]
     N -->|MV| UAD[user_agent_daily<br/>TTL 1 year]
-    N -->|MV| FD[fingerprint_daily<br/>TTL 30 days]
+    R -->|MV by issuance day| FD[fingerprint_issued_daily<br/>TTL 30 days]
     IPD -->|sealed month: INSERT SELECT| IPM[ip_monthly<br/>TTL 3 years]
     UAD -->|sealed month: INSERT SELECT| UAM[user_agent_monthly<br/>TTL 3 years]
 ```
@@ -26,7 +26,7 @@ Partition is finalized by our maintenance job `PuzzleStatsFinalizationJob`. Each
 
 ```mermaid
 flowchart TD
-    S[Day is over by 2 hours] --> D[DROP matching partition<br/>from all three daily targets]
+    S[Day is over by 2 hours] --> D[DROP matching partition<br/>from IP and UA daily targets]
     D --> I[INSERT source day into Null table]
     I --> M[Materialized views fill daily targets]
     M --> X[DROP source outcome partition]
@@ -56,6 +56,12 @@ The total is a recovery heuristic, not proof that every dimension is complete.
 - Events accepted before closure remain in the source and are included when the whole day is rebuilt.
 - A pending outcome partition blocks its month. Daily backlog is always drained before monthly publication.
 - `puzzle_outcomes_recent` keeps source partitions for three days after expiration, leaving time for normal finalization retries without retaining a stalled backlog indefinitely. Monthly recovery is bounded by the daily tables' one-year TTL; a backlog longer than that can lose unpublished history.
+
+## Fingerprints
+
+Set `PC_FINGERPRINT_HEADER` to a trusted proxy's client profile header (e.g. JA4) and `PC_RATE_LIMIT_HEADER` to its client IP header.
+
+[Migration 000022](../pkg/db/migrations/clickhouse/000022_fingerprint_issuance.up.sql) counts distinct networks and properties per fingerprint directly from `request_logs`. The [difficulty scorer](../pkg/difficulty/algorithm.go) uses today and the previous seven UTC days.
 
 ## Deletion Invariants
 

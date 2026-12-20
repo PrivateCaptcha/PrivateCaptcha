@@ -34,7 +34,7 @@ func TestDifficultyFormula(t *testing.T) {
 		t.Run(fmt.Sprintf("difficulty_%v", i), func(t *testing.T) {
 			a := NewDifficultyAlgorithm(5 * time.Minute)
 			growth := growthMultiplier(tc.growthLevel)
-			actual := a.requestsToDifficulty(tc.userLevel, tc.propertyLevel, 1.0, 1.0, tc.minDifficulty, growth)
+			actual := a.requestsToDifficulty(tc.userLevel, tc.propertyLevel, 1.0, 1.0, tc.minDifficulty, growth, 0)
 			if actual != tc.expected {
 				t.Errorf("Actual difficulty (%v) is different from expected (%v)", actual, tc.expected)
 			}
@@ -46,7 +46,7 @@ func TestDifficultyFormulaIncreasesForVerificationRateDeviation(t *testing.T) {
 	a := NewDifficultyAlgorithm(5 * time.Minute)
 
 	difficulty := func(rate float64) uint8 {
-		return a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0)
+		return a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0, 0)
 	}
 
 	neutral := difficulty(1.0)
@@ -69,10 +69,91 @@ func TestDifficultyFormulaBoundsOneSidedVerificationRates(t *testing.T) {
 	a := NewDifficultyAlgorithm(5 * time.Minute)
 
 	for _, rate := range []float64{0, math.Inf(1)} {
-		actual := a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0)
+		actual := a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0, 0)
 		if actual <= 100 || actual >= 255 {
 			t.Errorf("Difficulty for verification rate %v = %d, want bounded increase", rate, actual)
 		}
+	}
+}
+
+func TestFingerprintDifficulty(t *testing.T) {
+	algorithm := NewDifficultyAlgorithm(5 * time.Minute)
+	traffic := leakybucket.PropertyTraffic{VerificationRate: 1}
+	large := common.FingerprintStats{
+		DailyPrefixes:   256,
+		DailyProperties: 1024,
+		SuspiciousDays:  7,
+	}
+	overlapping := common.FingerprintStats{
+		DailyPrefixes:  8,
+		WeeklyPrefixes: 56,
+	}
+	for _, tc := range []struct {
+		name   string
+		stats  common.FingerprintStats
+		growth dbgen.DifficultyGrowth
+		want   uint8
+	}{
+		{"missing history", common.FingerprintStats{}, dbgen.DifficultyGrowthMedium, 100},
+		{"ordinary mobility", common.FingerprintStats{DailyPrefixes: 2}, dbgen.DifficultyGrowthMedium, 100},
+		{"three networks", common.FingerprintStats{DailyPrefixes: 3}, dbgen.DifficultyGrowthMedium, 102},
+		{"twice the work", common.FingerprintStats{DailyPrefixes: 8}, dbgen.DifficultyGrowthMedium, 108},
+		{"one target attack", common.FingerprintStats{DailyPrefixes: 100}, dbgen.DifficultyGrowthMedium, 116},
+		{"no network", common.FingerprintStats{DailyProperties: 16}, dbgen.DifficultyGrowthMedium, 102},
+		{"weekly properties", common.FingerprintStats{WeeklyProperties: 112}, dbgen.DifficultyGrowthMedium, 102},
+		{"weekly spread", common.FingerprintStats{WeeklyPrefixes: 56}, dbgen.DifficultyGrowthMedium, 108},
+		{"overlap", overlapping, dbgen.DifficultyGrowthMedium, 108},
+		{"slow capped", large, dbgen.DifficultyGrowthSlow, 120},
+		{"fast capped", large, dbgen.DifficultyGrowthFast, 120},
+		{"constant", large, dbgen.DifficultyGrowthConstant, 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			property := NewStubProperty(1, true, 1, 1, 100, tc.growth)
+			if got := algorithm.Difficulty(&leakybucket.AddResult{}, &leakybucket.AddResult{}, property, traffic, tc.stats); got != tc.want {
+				t.Fatalf("difficulty = %d, want %d", got, tc.want)
+			}
+		})
+	}
+	// The separate contributions round to 1 and 2, but the sum rounds to 4
+	property := NewStubProperty(1, true, 1, 1, 100, dbgen.DifficultyGrowthMedium)
+	history := common.FingerprintStats{DailyPrefixes: 3}
+	if got := algorithm.Difficulty(&leakybucket.AddResult{}, &leakybucket.AddResult{CurrLevel: 2}, property, traffic, history); got != 104 {
+		t.Errorf("combined live and fingerprint pressure = %d, want 104", got)
+	}
+	user := &leakybucket.AddResult{CurrLevel: 8}
+	for _, base := range []int16{100, 240} {
+		property := NewStubProperty(1, true, 1, 1, base, dbgen.DifficultyGrowthMedium)
+		got := algorithm.Difficulty(&leakybucket.AddResult{}, user, property, traffic, large)
+		if want := uint8(min(255, base+4+20)); got != want {
+			t.Errorf("live pressure + history at %d = %d, want %d", base, got, want)
+		}
+	}
+}
+
+func TestFingerprintDifficultyPersistence(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		today, week, days uint32
+		want              float64
+	}{
+		{"ordinary today", 2, 8, 7, 0},
+		{"weekly baseline only", 0, 56, 4, 8},
+		{"same eight networks again", 8, 8, 1, 8.5},
+		{"second severe day", 32, 32, 1, 17},
+		{"weekly baseline with milder recurrence", 8, 112, 3, 13.5},
+		{"four day bonus limit", 16, 16, 7, 15},
+		{"maximum without property spread", 32, 32, 4, 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := FingerprintDifficulty(common.FingerprintStats{
+				DailyPrefixes:  tc.today,
+				WeeklyPrefixes: tc.week,
+				SuspiciousDays: tc.days,
+			})
+			if got != tc.want {
+				t.Errorf("fingerprint levels = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -82,8 +163,8 @@ func TestDifficultyUsesVerificationRate(t *testing.T) {
 	propertyData := &leakybucket.AddResult{LeakRate: 1.0}
 	userData := &leakybucket.AddResult{}
 
-	neutral := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 1})
-	imbalanced := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 3})
+	neutral := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 1}, common.FingerprintStats{})
+	imbalanced := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 3}, common.FingerprintStats{})
 	if imbalanced <= neutral {
 		t.Errorf("Imbalanced verification difficulty = %d, want greater than neutral difficulty %d", imbalanced, neutral)
 	}
@@ -93,7 +174,7 @@ type capturingAlgorithm struct {
 	traffic leakybucket.PropertyTraffic
 }
 
-func (a *capturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ Property, traffic leakybucket.PropertyTraffic) uint8 {
+func (a *capturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ Property, traffic leakybucket.PropertyTraffic, _ common.FingerprintStats) uint8 {
 	a.traffic = traffic
 	return 100
 }

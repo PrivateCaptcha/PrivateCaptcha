@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,9 +47,9 @@ type Verifier struct {
 	Salt                    *puzzleSalt
 	UserFingerprintKey      *userFingerprintKey
 	FingerprintHeaderKey    common.ConfigItem
+	rateLimitHeaderKey      common.ConfigItem
 	Argon2IDMemoryBudgetKey common.ConfigItem
 	MinSolveTimeAtMediumKey common.ConfigItem
-	FingerprintHeader       string
 	UAParser                *useragent.Parser
 	Store                   db.Implementor
 	TestPuzzle              puzzle.Puzzle
@@ -56,9 +57,11 @@ type Verifier struct {
 	TestSolutions           puzzle.SolutionPayload
 	PropertyStats           *leakybucket.CircularBucketManager
 	verificationMu          sync.RWMutex
+	fingerprintHeader       string
 	verificationSemaphore   *semaphore.Weighted
 	verificationCapacityKiB int64
 	minSolveTimeAtMedium    atomic.Pointer[time.Duration]
+	trackNetwork            bool
 }
 
 var _ PuzzleEngine = (*Verifier)(nil)
@@ -78,7 +81,7 @@ func NewVerifier(cfg common.ConfigStore, store db.Implementor, fingerprintHeader
 		FingerprintHeaderKey:    fingerprintHeaderKey,
 		Argon2IDMemoryBudgetKey: budgetKey,
 		MinSolveTimeAtMediumKey: minSolveTimeKey,
-		FingerprintHeader:       fingerprintHeaderKey.Value(),
+		rateLimitHeaderKey:      cfg.Get(common.RateLimitHeaderKey),
 		UAParser:                uaParser,
 		Store:                   store,
 		TestPuzzle:              testPuzzle,
@@ -107,22 +110,35 @@ func (v *Verifier) Update(ctx context.Context) error {
 		return err
 	}
 
-	v.FingerprintHeader = v.FingerprintHeaderKey.Value()
-	if len(v.FingerprintHeader) > 0 {
-		slog.DebugContext(ctx, "Using fingerprint header", "header", v.FingerprintHeader)
-	}
-
-	v.UpdateMemoryBudget(ctx)
-	v.updateMinSolveTimeAtMedium(ctx)
-
+	v.UpdateConfigs(ctx)
 	return nil
 }
 
-// UpdateMemoryBudget applies the current budget to future verifications.
-func (v *Verifier) UpdateMemoryBudget(ctx context.Context) {
+func shouldTrackNetwork(header, rateLimitHeader string) bool {
+	switch strings.ToLower(header) {
+	case "", strings.ToLower(rateLimitHeader),
+		"client-ip", "x-client-ip", "x-real-ip", "x-cluster-client-ip", "x-original-client-ip",
+		"forwarded", "forwarded-for", "x-forwarded-for", "x-original-forwarded-for", "x-forwarded-ip",
+		"cf-connecting-ip", "cf-connecting-ipv6", "cf-pseudo-ipv4", "true-client-ip", "fastly-client-ip",
+		"fly-client-ip", "x-envoy-external-address", "x-azure-clientip", "x-appengine-user-ip", "cloudfront-viewer-address":
+		return false
+	}
+	return true
+}
+
+func (v *Verifier) UpdateConfigs(ctx context.Context) {
+	v.updateMinSolveTimeAtMedium(ctx)
+	header := http.CanonicalHeaderKey(v.FingerprintHeaderKey.Value())
+	track := shouldTrackNetwork(header, v.rateLimitHeaderKey.Value())
+	if header != "" {
+		slog.DebugContext(ctx, "Using fingerprint header", "header", header, "track_networks", track)
+	}
 	capacity := config.Argon2IDMemoryBudgetKiB(ctx, v.Argon2IDMemoryBudgetKey, int64(puzzle.Argon2IDMemoryKiB))
+
 	v.verificationMu.Lock()
 	defer v.verificationMu.Unlock()
+	v.fingerprintHeader = header
+	v.trackNetwork = track
 	if v.verificationSemaphore == nil || capacity != v.verificationCapacityKiB {
 		v.verificationSemaphore = semaphore.NewWeighted(capacity)
 		v.verificationCapacityKiB = capacity
@@ -473,6 +489,32 @@ func selectPropertyChallenge(selected dbgen.ChallengeType, logical uint8, captch
 	}
 }
 
+func (v *Verifier) requestFingerprint(r *http.Request, contextIP any) (fingerprint common.TFingerprint, trackNetworks bool) {
+	hash, err := blake2b.New256(v.UserFingerprintKey.Value())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "Failed to create blake2b hmac", common.ErrAttr(err))
+		return common.RandomFingerprint(), false
+	}
+
+	v.verificationMu.RLock()
+	header, track := v.fingerprintHeader, v.trackNetwork
+	v.verificationMu.RUnlock()
+	var headerValue string
+	if header != "" {
+		headerValue = r.Header.Get(header)
+	}
+	if len(headerValue) > 0 && len(headerValue) <= 256 {
+		hash.Write([]byte(headerValue))
+		trackNetworks = track
+	} else if ip, ok := contextIP.(netip.Addr); ok {
+		hash.Write(ip.AsSlice())
+	} else {
+		slog.ErrorContext(r.Context(), "Rate limit context key type mismatch", "ip", contextIP)
+		hash.Write([]byte(r.RemoteAddr))
+	}
+	return binary.BigEndian.Uint64(hash.Sum(nil)), trackNetworks
+}
+
 func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, rulesPair *rules.RulesPair, ri *rules.RequestInfo) (puzzle.Puzzle, *dbgen.Property, error) {
 	ctx := r.Context()
 	property, isProperty := ctx.Value(common.PropertyContextKey).(*dbgen.Property)
@@ -507,32 +549,7 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 		return stubPuzzle, nil, nil
 	}
 
-	var fingerprint common.TFingerprint
-	hash, err := blake2b.New256(v.UserFingerprintKey.Value())
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to create blake2b hmac", common.ErrAttr(err))
-		fingerprint = common.RandomFingerprint()
-	} else {
-		written := false
-		if len(v.FingerprintHeader) > 0 {
-			if headerVal := r.Header.Get(v.FingerprintHeader); len(headerVal) > 0 && len(headerVal) <= 256 {
-				hash.Write([]byte(headerVal))
-				written = true
-			}
-		}
-		if !written {
-			if ip, ok := contextIP.(netip.Addr); ok {
-				hash.Write(ip.AsSlice())
-			} else {
-				slog.ErrorContext(ctx, "Rate limit context key type mismatch", "ip", contextIP)
-				hash.Write([]byte(r.RemoteAddr))
-			}
-		}
-		hmac := hash.Sum(nil)
-		truncatedHmac := hmac[:8]
-		fingerprint = binary.BigEndian.Uint64(truncatedHmac)
-	}
-
+	fingerprint, trackNetworks := v.requestFingerprint(r, contextIP)
 	tnow := time.Now()
 
 	var difficultyProperty difficulty.Property = difficulty.NewDBProperty(property)
@@ -566,6 +583,7 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 	}
 
 	accessRecord := v.createPuzzleAccess(difficultyProperty, fingerprint, result, tnow, ri)
+	accessRecord.TrackNetwork = trackNetworks
 	if accessErr := levels.RecordAccess(ctx, accessRecord); err == nil {
 		err = accessErr
 	}

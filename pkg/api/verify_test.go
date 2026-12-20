@@ -279,10 +279,10 @@ func TestArgonPuzzleRejectedAfterBudgetDisabled(t *testing.T) {
 	previousBudget := server.Verifier.Argon2IDMemoryBudgetKey
 	t.Cleanup(func() {
 		server.Verifier.Argon2IDMemoryBudgetKey = previousBudget
-		server.Verifier.UpdateMemoryBudget(t.Context())
+		server.Verifier.UpdateConfigs(t.Context())
 	})
 	server.Verifier.Argon2IDMemoryBudgetKey = config.NewStaticValue(common.Argon2IDMemoryBudgetKey, "0")
-	server.Verifier.UpdateMemoryBudget(t.Context())
+	server.Verifier.UpdateConfigs(t.Context())
 	checkArgonAPIVerification(t, proof, secret, sitekey, puzzle.VerifyErrorOther)
 	resp, err := siteVerifySuite(proof, secret, sitekey)
 	if err != nil {
@@ -296,7 +296,7 @@ func TestArgonPuzzleRejectedAfterBudgetDisabled(t *testing.T) {
 	}
 
 	server.Verifier.Argon2IDMemoryBudgetKey = previousBudget
-	server.Verifier.UpdateMemoryBudget(t.Context())
+	server.Verifier.UpdateConfigs(t.Context())
 	checkArgonAPIVerification(t, proof, secret, sitekey, puzzle.VerifyNoError)
 }
 

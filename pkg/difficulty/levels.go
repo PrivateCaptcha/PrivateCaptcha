@@ -7,11 +7,13 @@ import (
 	"math"
 	"runtime/debug"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/leakybucket"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/puzzle"
+	"github.com/maypok86/otter/v2"
 )
 
 var (
@@ -25,9 +27,37 @@ const (
 	userBucketsCacheFilename      = "user_buckets_v2.gob"
 	defaultBackpressureTimeout    = 10 * time.Millisecond
 	propertyBackfillIntervalCount = 12
+
+	fingerprintLimit = 100_000
+	// Allow several missed updates without charging a shared profile indefinitely for an old attack
+	fingerprintTTL = 6 * time.Hour
+	// Eight networks double the work, well above the allowance for ordinary movement
+	suspiciousPrefixes = 8
 )
 
+type fingerprintSnapshot struct {
+	asOf  time.Time
+	stats map[common.TFingerprint]common.FingerprintStats
+}
+
+type fingerprintCache struct {
+	networks *otter.Cache[common.TFingerprint, networkBitmap]
+	snapshot atomic.Pointer[fingerprintSnapshot]
+}
+
+func newFingerprintCache() *fingerprintCache {
+	return &fingerprintCache{
+		// Expire each bitmap one hour after creation, even when requests keep coming in
+		networks: otter.Must(&otter.Options[common.TFingerprint, networkBitmap]{
+			MaximumSize:      fingerprintLimit,
+			ExpiryCalculator: otter.ExpiryCreating[common.TFingerprint, networkBitmap](time.Hour),
+		}),
+	}
+}
+
 type Levels struct {
+	fingerprints        atomic.Pointer[fingerprintCache]
+	fingerprintUpdate   sync.Mutex
 	timeSeries          common.TimeSeriesStore
 	algorithm           Algorithm
 	propertyBuckets     *leakybucket.Manager[int32, leakybucket.VarLeakyBucket[int32], *leakybucket.VarLeakyBucket[int32]]
@@ -70,6 +100,7 @@ func NewLevelsEx(timeSeries common.TimeSeriesStore, algorithm Algorithm, batchSi
 		backpressureTimeout: defaultBackpressureTimeout,
 	}
 
+	levels.fingerprints.Store(newFingerprintCache())
 	return levels
 }
 
@@ -121,7 +152,8 @@ func (l *Levels) DifficultyEx(ctx context.Context, fingerprint common.TFingerpri
 
 	userAddResult := l.userBuckets.Add(fingerprint, 1, tnow)
 
-	difficulty := l.algorithm.Difficulty(&propertyAddResult, &userAddResult, p, traffic)
+	history := l.fingerprintStats(fingerprint, tnow)
+	difficulty := l.algorithm.Difficulty(&propertyAddResult, &userAddResult, p, traffic, history)
 
 	return difficulty, propertyAddResult.CurrLevel, backfillErr
 }
@@ -129,6 +161,52 @@ func (l *Levels) DifficultyEx(ctx context.Context, fingerprint common.TFingerpri
 func (l *Levels) Difficulty(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, traffic leakybucket.PropertyTraffic) uint8 {
 	diff, _, _ := l.DifficultyEx(ctx, fingerprint, p, tnow, traffic)
 	return diff
+}
+
+func (l *Levels) fingerprintStats(id common.TFingerprint, now time.Time) common.FingerprintStats {
+	var stats common.FingerprintStats
+	if id == 0 {
+		return stats
+	}
+	state := l.fingerprints.Load()
+	if snapshot := state.snapshot.Load(); snapshot != nil && now.Sub(snapshot.asOf) < fingerprintTTL {
+		stats = snapshot.stats[id]
+	}
+	// ClickHouse may already include some or all local observations. Taking the maximum avoids double counting.
+	// A bitmap can span UTC midnight, so yesterday's networks can briefly count toward both today and recurrence.
+	if local, ok := state.networks.GetIfPresent(id); ok {
+		stats.DailyPrefixes = max(stats.DailyPrefixes, local.count())
+	}
+	return stats
+}
+
+// UpdateFingerprints replaces the snapshot on success and returns the number of profiles loaded
+func (l *Levels) UpdateFingerprints(ctx context.Context, now time.Time) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	// Prevent a slow query from overwriting a newer snapshot
+	if !l.fingerprintUpdate.TryLock() {
+		return 0, nil
+	}
+	defer l.fingerprintUpdate.Unlock()
+
+	state := l.fingerprints.Load()
+	stats, err := l.timeSeries.RetrieveFingerprintStats(ctx, now, common.FingerprintQueryParams{
+		Limit:              fingerprintLimit,
+		SuspiciousPrefixes: suspiciousPrefixes,
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	state.snapshot.Store(&fingerprintSnapshot{
+		asOf:  now,
+		stats: stats,
+	})
+	return len(stats), nil
 }
 
 func (l *Levels) backfillProperty(ctx context.Context, p Property) error {
@@ -165,10 +243,26 @@ func (l *Levels) BackfillAccess(ctx context.Context, result *puzzle.VerifyResult
 	return l.RecordAccess(ctx, ar)
 }
 
+func (l *Levels) recordFingerprintNetwork(ar *common.AccessRecord) {
+	if !ar.TrackNetwork || ar.Fingerprint == 0 || (ar.IPFamily != 4 && ar.IPFamily != 6) {
+		return
+	}
+	mask := prefixMask(ar.IPFamily, ar.IPPrefix)
+	l.fingerprints.Load().networks.Compute(ar.Fingerprint, func(old networkBitmap, _ bool) (networkBitmap, otter.ComputeOp) {
+		if old&mask == mask {
+			return old, otter.CancelOp
+		}
+		return old | mask, otter.WriteOp
+	})
+}
+
 func (l *Levels) RecordAccess(ctx context.Context, ar *common.AccessRecord) error {
 	if ar == nil {
 		return nil
 	}
+
+	// Count issued puzzles even when the log queue is full
+	l.recordFingerprintNetwork(ar)
 
 	timer := time.NewTimer(l.backpressureTimeout)
 	defer timer.Stop()
@@ -189,6 +283,8 @@ func (l *Levels) RecordAccess(ctx context.Context, ar *common.AccessRecord) erro
 }
 
 func (l *Levels) Reset() {
+	// A lookup already in flight can only update the old cache
+	l.fingerprints.Store(newFingerprintCache())
 	l.propertyBuckets.Clear()
 	l.userBuckets.Clear()
 }

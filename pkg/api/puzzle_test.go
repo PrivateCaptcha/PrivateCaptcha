@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"log/slog"
 	"math/rand"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/billing"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	common_test "github.com/PrivateCaptcha/PrivateCaptcha/pkg/common/tests"
@@ -23,6 +25,7 @@ import (
 	db_tests "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/tests"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/difficulty"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/leakybucket"
+	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/maintenance"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/monitoring"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/puzzle"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/rules"
@@ -37,7 +40,7 @@ const (
 
 type propertyLevelDifficulty struct{}
 
-func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic) uint8 {
+func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic, _ common.FingerprintStats) uint8 {
 	return uint8(property.Level())
 }
 
@@ -645,10 +648,10 @@ func TestArgonPropertyWithDisabledBudgetIssuesBlakePuzzle(t *testing.T) {
 
 	previousBudget := server.Verifier.Argon2IDMemoryBudgetKey
 	server.Verifier.Argon2IDMemoryBudgetKey = config.NewStaticValue(common.Argon2IDMemoryBudgetKey, "0")
-	server.Verifier.UpdateMemoryBudget(t.Context())
+	server.Verifier.UpdateConfigs(t.Context())
 	t.Cleanup(func() {
 		server.Verifier.Argon2IDMemoryBudgetKey = previousBudget
-		server.Verifier.UpdateMemoryBudget(t.Context())
+		server.Verifier.UpdateConfigs(t.Context())
 	})
 
 	response, err := puzzleSuiteEx(t.Context(), http.MethodGet, sitekey, property.Domain, "2")
@@ -939,6 +942,106 @@ func TestGetPuzzle(t *testing.T) {
 	}
 }
 
+func TestFingerprintHeaderReload(t *testing.T) {
+	profile := config.NewStaticValue(common.FingerprintHeaderKey, "X-Profile")
+	clientIP := config.NewStaticValue(common.FingerprintHeaderKey, "X-Client-IP")
+	v := NewVerifier(testsConfigStore(), nil, profile, nil)
+	req := httptest.NewRequest(http.MethodGet, "/puzzle", nil)
+	req.Header.Set("X-Profile", "browser:1.2")
+	req.Header.Set("X-Client-IP", "192.0.2.1")
+	remote := netip.MustParseAddr("203.0.113.1")
+	if _, track := v.requestFingerprint(req, remote); track {
+		t.Fatal("fingerprint tracking was enabled before the first update")
+	}
+	if err := v.Update(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	profileID, track := v.requestFingerprint(req, remote)
+	if !track {
+		t.Fatal("initial update did not enable tracking")
+	}
+	v.FingerprintHeaderKey = clientIP
+	v.UpdateConfigs(t.Context())
+	ipID, track := v.requestFingerprint(req, remote)
+	if track || ipID == profileID {
+		t.Fatal("IP header did not replace the profile header")
+	}
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 1000 {
+			id, track := v.requestFingerprint(req, remote)
+			if (track && id != profileID) || (!track && id != ipID) {
+				t.Errorf("inconsistent fingerprint and tracking flag: %d, %t", id, track)
+				return
+			}
+		}
+	})
+	for range 50 {
+		v.FingerprintHeaderKey = profile
+		v.UpdateConfigs(t.Context())
+		v.FingerprintHeaderKey = clientIP
+		v.UpdateConfigs(t.Context())
+	}
+	wg.Wait()
+}
+
+func TestFingerprintNetworkObservation(t *testing.T) {
+	property := &dbgen.Property{
+		ID:               42,
+		ExternalID:       pgtype.UUID{Valid: true, Bytes: [16]byte{1}},
+		ValidityInterval: time.Hour,
+	}
+	cfg := config.NewBaseConfig(testsConfigStore())
+	cfg.Add(config.NewStaticValue(common.RateLimitHeaderKey, "X-Custom-IP"))
+	verifier := NewVerifier(cfg, nil, config.NewStaticValue(common.FingerprintHeaderKey, ""), nil)
+	ctx := context.WithValue(t.Context(), common.PropertyContextKey, property)
+	for _, tc := range []struct {
+		name   string
+		header string
+		value  string
+		track  bool
+	}{
+		{"client profile", "X-Fingerprint", "t13d1516h2_8daaf6152771_02713d6af862", true},
+		{"IPv4", "X-Client-IP", "192.0.2.1", false},
+		{"IPv6", "CF-Connecting-IP", "2001:db8::1", false},
+		{"case insensitive", "x-ReAl-Ip", "opaque", false},
+		{"proxy", "Forwarded-For", "opaque", false},
+		{"forwarded chain", "X-Forwarded-For", "opaque", false},
+		{"configured IP header", "x-custom-ip", "opaque", false},
+		{"disabled", "", "", false},
+		{"IP fallback", "X-Fingerprint", "", false},
+		{"oversized fallback", "X-Fingerprint", strings.Repeat("x", 257), false},
+		{"punctuated profile", "X-Profile", "browser:1.2", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verifier.FingerprintHeaderKey = config.NewStaticValue(common.FingerprintHeaderKey, tc.header)
+			if err := verifier.Update(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			algorithm := &rateCapturingAlgorithm{}
+			levels := difficulty.NewLevelsEx(db.NewMemoryTimeSeries(), algorithm, 1, time.Minute)
+			for i, ip := range []string{"192.0.2.1", "192.0.2.1", "192.0.2.55", "198.51.100.1"} {
+				reqCtx := context.WithValue(ctx, common.RateLimitKeyContextKey, netip.MustParseAddr(ip))
+				req := httptest.NewRequestWithContext(reqCtx, http.MethodGet, "/puzzle", nil)
+				if tc.value != "" {
+					req.Header.Set(tc.header, tc.value)
+				}
+				if _, _, err := verifier.PuzzleForRequest(req, levels, nil, rules.NewRequestInfo(req, "")); err != nil {
+					t.Fatal(err)
+				}
+				want := common.FingerprintStats{}
+				if i > 0 && tc.track {
+					want.DailyPrefixes = 1 // Previous requests were all in the same /24
+				}
+				if algorithm.history != want {
+					t.Fatalf("request %d: history = %+v, want %+v", i, algorithm.history, want)
+				}
+			}
+		})
+	}
+}
+
 func TestGetPuzzleWithFingerprintHeader(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -956,15 +1059,22 @@ func TestGetPuzzleWithFingerprintHeader(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	original := server.Verifier.FingerprintHeader
-	server.Verifier.FingerprintHeader = "X-Fingerprint"
-	defer func() { server.Verifier.FingerprintHeader = original }()
+	original := server.Verifier.FingerprintHeaderKey
+	server.Verifier.FingerprintHeaderKey = config.NewStaticValue(common.FingerprintHeaderKey, "X-Fingerprint")
+	server.Update(ctx)
+	t.Cleanup(func() {
+		server.Verifier.FingerprintHeaderKey = original
+		server.Update(ctx)
+	})
 
 	sitekey := db.UUIDToSiteKey(property.ExternalID)
 
 	req, w, srv := buildPuzzleRequest(t, sitekey)
 	req.Header.Set("Origin", common_test.PrependProtocol(property.Domain))
 	req.Header.Set("X-Fingerprint", "test-fingerprint-value-12345")
+	if _, track := server.Verifier.requestFingerprint(req, netip.MustParseAddr("192.0.2.1")); !track {
+		t.Fatal("reloaded fingerprint header did not enable tracking")
+	}
 
 	srv.ServeHTTP(w, req)
 
@@ -980,6 +1090,235 @@ func TestGetPuzzleWithFingerprintHeader(t *testing.T) {
 
 	if p.IsZero() {
 		t.Error("Response puzzle is zero")
+	}
+}
+
+func fingerprintStores() []common.TimeSeriesStore {
+	stores := []common.TimeSeriesStore{db.NewMemoryTimeSeries()}
+	if _, ok := timeSeries.(*db.TimeSeriesDB); ok {
+		stores = append(stores, timeSeries)
+	}
+	return stores
+}
+
+func TestFingerprintStats(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	ctx := t.Context()
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	now := today.In(time.FixedZone("west", -7*3600))
+	fp := uint64(1<<63) | common.RandomFingerprint()
+	sites, recurring, neutral := common.RandomFingerprint(), common.RandomFingerprint(), common.RandomFingerprint()
+	weekly, expired, stub := common.RandomFingerprint(), common.RandomFingerprint(), common.RandomFingerprint()
+	var records []*common.AccessRecord
+	add := func(id uint64, days int, property int32, family uint8, prefix uint64) {
+		at := today.AddDate(0, 0, -days)
+		puzzleID := uint64(len(records) + 1)
+		if id == stub {
+			puzzleID = 0
+		}
+		records = append(records, &common.AccessRecord{
+			Fingerprint: id,
+			PropertyID:  property,
+			Timestamp:   at,
+			PuzzleID:    puzzleID,
+			ExpiresAt:   at.Add(24 * time.Hour),
+			IPFamily:    family,
+			IPPrefix:    prefix,
+		})
+	}
+	for i := range 8 {
+		add(fp, 0, 8900, 4, uint64(i))
+		add(fp, 1, 8900, 4, uint64(i))
+		add(fp, 7, 8901, 4, uint64(i))
+		add(fp, 8, 8902, 6, uint64(i))
+		add(recurring, 3, 8900, 4, uint64(i))
+		add(weekly, 1+i%7, int32(8900+i), 0, 0)
+		add(expired, 8, 8900, 4, uint64(i))
+		add(stub, 0, 8900, 4, uint64(i))
+		add(0, 0, 8900, 4, uint64(i))
+	}
+	add(fp, 0, 8900, 6, 0)
+	add(fp, 0, 8901, 0, 0)
+	add(fp, 7, 8902, 6, 0)
+	add(sites, 0, 8900, 0, 0)
+	add(sites, 0, 8901, 0, 0)
+	add(neutral, 0, 8900, 4, 1)
+	add(neutral, 0, 8900, 4, 2)
+
+	want := map[uint64]common.FingerprintStats{
+		fp: {
+			DailyPrefixes:    9,
+			WeeklyPrefixes:   9,
+			DailyProperties:  2,
+			WeeklyProperties: 3,
+			SuspiciousDays:   2,
+		},
+		sites: {DailyProperties: 2},
+		recurring: {
+			WeeklyPrefixes:   8,
+			WeeklyProperties: 1,
+			SuspiciousDays:   1,
+		},
+		weekly: {WeeklyProperties: 8},
+	}
+	for _, store := range fingerprintStores() {
+		// Split dates over several inserts, including a retry. The result must not depend on background part merges.
+		for _, batch := range [][]*common.AccessRecord{records[:40], records[40:], records[:40]} {
+			if err := store.WriteAccessLogBatch(ctx, batch); err != nil {
+				t.Fatal(err)
+			}
+		}
+		query := common.FingerprintQueryParams{
+			Limit:              100_000,
+			SuspiciousPrefixes: 8,
+		}
+		got, err := store.RetrieveFingerprintStats(ctx, now, query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, expected := range want {
+			if got[id] != expected {
+				t.Errorf("%T fingerprint %d = %+v, want %+v", store, id, got[id], expected)
+			}
+		}
+		for _, id := range []uint64{0, expired, neutral, stub} {
+			if _, found := got[id]; found {
+				t.Errorf("%T included ineligible fingerprint %d", store, id)
+			}
+		}
+		query.SuspiciousPrefixes = 9
+		got, err = store.RetrieveFingerprintStats(ctx, today.Add(-time.Nanosecond), query)
+		if err != nil || got[fp].DailyPrefixes != 8 || got[fp].WeeklyPrefixes != 16 || got[fp].SuspiciousDays != 1 {
+			t.Errorf("%T before UTC midnight: %+v, %v", store, got[fp], err)
+		}
+	}
+}
+
+func TestFingerprintWarmup(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(24 * time.Hour).Add(12 * time.Hour)
+	high, low := common.RandomFingerprint(), common.RandomFingerprint()
+	var records []*common.AccessRecord
+	for i := range 300 {
+		for _, days := range []int{0, 1} {
+			id := high
+			if i < 4 {
+				id = low
+			}
+			at := now.AddDate(0, 0, -days)
+			records = append(records, &common.AccessRecord{
+				Fingerprint: id,
+				PropertyID:  8902,
+				PuzzleID:    uint64(len(records) + 1),
+				Timestamp:   at,
+				ExpiresAt:   at.Add(24 * time.Hour),
+				IPFamily:    4,
+				IPPrefix:    uint64(i),
+			})
+		}
+	}
+	for _, store := range fingerprintStores() {
+		if err := store.WriteAccessLogBatch(ctx, records); err != nil {
+			t.Fatal(err)
+		}
+		top, err := store.RetrieveFingerprintStats(ctx, now, common.FingerprintQueryParams{
+			Limit:              1,
+			SuspiciousPrefixes: 8,
+		})
+		if err != nil || len(top) != 1 || top[high].DailyPrefixes != 32 || top[high].WeeklyPrefixes != 224 {
+			t.Fatalf("%T top profile = %+v, %v", store, top, err)
+		}
+		levels := difficulty.NewLevels(store, 1, time.Minute)
+		asOf := now
+		job := &maintenance.FingerprintWarmupJob{
+			Levels: levels,
+			Now:    func() time.Time { return asOf },
+		}
+		if err := job.RunOnce(ctx, job.NewParams()); err != nil {
+			t.Fatal(err)
+		}
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		if err := job.RunOnce(canceled, job.NewParams()); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled refresh returned %v", err)
+		}
+		prop := difficulty.NewStubProperty(8902, true, 1, 1, 100, dbgen.DifficultyGrowthMedium)
+		traffic := leakybucket.PropertyTraffic{VerificationRate: 1}
+		request := func(id uint64) uint8 {
+			asOf = asOf.Add(time.Minute)
+			return levels.Difficulty(ctx, id, prop, asOf, traffic)
+		}
+		base := request(common.RandomFingerprint())
+		// Saturated today plus one preceding day above the eight-network threshold
+		if got := request(high); got != base+17 {
+			t.Errorf("%T first request = %d, want %d", store, got, base+17)
+		}
+		if got := request(low); got != base+4 {
+			t.Errorf("%T low-rate request = %d, want %d", store, got, base+4)
+		}
+		asOf = now.AddDate(0, 0, 1)
+		if err := job.RunOnce(ctx, job.NewParams()); err != nil {
+			t.Fatal(err)
+		}
+		if request(high) != base+16 || request(low) != base {
+			t.Errorf("%T did not replace daily counts with the weekly baseline at midnight", store)
+		}
+	}
+}
+
+func TestFingerprintSnapshotHighCardinality(t *testing.T) {
+	ts, ok := timeSeries.(*db.TimeSeriesDB)
+	if !ok {
+		t.Skip("requires ClickHouse")
+	}
+	ctx := t.Context()
+	// Keep this workload outside the live snapshot window of other tests
+	asOf := time.Now().UTC().AddDate(0, 0, -14)
+	// Each day adds 150k candidates that touched two properties but are neutral across the week.
+	// LIMIT alone cannot bound GROUP BY.
+	for day := 1; day <= 7; day++ {
+		if _, err := ts.Clickhouse.ExecContext(ctx, `
+INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
+SELECT {day:Date}, {offset:UInt64} + id, uniqState(toInt32(1 + number % 2)), uniqState(toUInt8(4), id)
+FROM (SELECT intDiv(number, 2) AS id, number FROM numbers(300000))
+GROUP BY id SETTINGS max_threads = 2`,
+			clickhouse.Named("day", asOf.AddDate(0, 0, -day).Format(time.DateOnly)),
+			clickhouse.Named("offset", uint64(day*150_000))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ts.Clickhouse.ExecContext(ctx, `
+INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
+SELECT {day:Date}, id, uniqState(toInt32(1)), uniqState(toUInt8(4), number)
+FROM (SELECT 1 + intDiv(number, 8) AS id, number FROM numbers(40000))
+GROUP BY id`, clickhouse.Named("day", asOf.Format(time.DateOnly))); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	got, err := ts.RetrieveFingerprintStats(ctx, asOf, common.FingerprintQueryParams{
+		Limit:              100_000,
+		SuspiciousPrefixes: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("snapshot of 1,055,000 candidates took %v", time.Since(start))
+	if len(got) != 5000 {
+		t.Fatalf("got %d profiles, want 5000", len(got))
+	}
+	want := common.FingerprintStats{
+		DailyPrefixes:   8,
+		DailyProperties: 1,
+	}
+	for id := uint64(1); id <= 5000; id++ {
+		if got[id] != want {
+			t.Fatalf("fingerprint %d = %+v, want %+v", id, got[id], want)
+		}
 	}
 }
 

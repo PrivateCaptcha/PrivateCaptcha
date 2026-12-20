@@ -442,6 +442,8 @@ func run(ctx context.Context, cfg common.ConfigStore, stderr io.Writer, listener
 		GradualDataCleanup: cfg.Get(common.GradualDataCleanupKey),
 	})
 	jobs.AddLocked(2*time.Hour, &maintenance.PuzzleStatsFinalizationJob{Finalizer: timeSeriesDB})
+	// Each API process needs its own snapshot, so do not take a cluster lock
+	jobs.Add(&maintenance.FingerprintWarmupJob{Levels: apiServer.Levels})
 	jobs.AddOneOff(&maintenance.WarmupPortalAuthJob{
 		Store:               businessDB,
 		RegistrationAllowed: config.AsBool(cfg.Get(common.RegistrationAllowedKey)),
