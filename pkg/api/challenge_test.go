@@ -54,7 +54,7 @@ func TestChallengeMapping(t *testing.T) {
 
 type fixedPuzzleDifficulty uint8
 
-func (a fixedPuzzleDifficulty) Difficulty(*leakybucket.AddResult, *leakybucket.AddResult, difficulty.Property, leakybucket.PropertyTraffic) uint8 {
+func (a fixedPuzzleDifficulty) Difficulty(*leakybucket.AddResult, *leakybucket.AddResult, difficulty.Property, leakybucket.PropertyTraffic, common.FingerprintStats) uint8 {
 	return uint8(a)
 }
 
@@ -93,7 +93,7 @@ func TestPuzzleForRequestChallenge(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			budget.value = tc.budget
-			verifier.UpdateMemoryBudget(t.Context())
+			verifier.UpdateConfigs(t.Context())
 			levels := difficulty.NewLevelsEx(db.NewMemoryTimeSeries(), fixedPuzzleDifficulty(tc.logical), 1, time.Minute)
 			ctx := context.WithValue(t.Context(), common.PropertyContextKey, property)
 			ctx = context.WithValue(ctx, common.RateLimitKeyContextKey, netip.MustParseAddr("192.0.2.1"))

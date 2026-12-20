@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"maps"
 	"testing"
 	"time"
 
@@ -85,6 +86,151 @@ func TestMemoryTimeSeriesRetrievePropertyStatsSince(t *testing.T) {
 	}
 	if totalCount != 3 {
 		t.Errorf("RetrievePropertyStatsSince() total count = %d, want 3", totalCount)
+	}
+}
+
+func TestMemoryTimeSeriesRetrieveFingerprintStats(t *testing.T) {
+	ctx := t.Context()
+	ts := NewMemoryTimeSeries()
+	today := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)
+	now := today.In(time.FixedZone("west", -7*3600))
+	var records []*common.AccessRecord
+	add := func(id uint64, at time.Time, property int32, family uint8, prefix uint64) {
+		records = append(records, &common.AccessRecord{
+			Fingerprint: id,
+			PuzzleID:    uint64(len(records) + 1),
+			Timestamp:   at,
+			PropertyID:  property,
+			IPFamily:    family,
+			IPPrefix:    prefix,
+		})
+	}
+	start := today.AddDate(0, 0, -7)
+	for i := range uint64(3) {
+		add(1, start, 10, 4, i)
+		add(1, today.Add(-time.Nanosecond), 10, 4, i)
+		add(1, start.Add(-time.Nanosecond), 11, 6, i)
+		add(1, today.AddDate(0, 0, 1), 12, 6, i)
+		add(0, today, 10, 4, i)
+		add(2, today, 10, 4, i)
+		records[len(records)-1].PuzzleID = 0
+	}
+	add(1, start.AddDate(0, 0, 1), 11, 6, 0)
+	add(3, today, 10, 4, 0)
+	add(3, today, 10, 6, 0)
+	add(3, today, 11, 0, 0)
+	add(4, today, 10, 4, 0)
+	add(4, today, 10, 4, 1)
+	for range 2 {
+		if err := ts.WriteAccessLogBatch(ctx, records); err != nil {
+			t.Fatal(err)
+		}
+	}
+	query := common.FingerprintQueryParams{
+		Limit:              10,
+		SuspiciousPrefixes: 3,
+	}
+	got, err := ts.RetrieveFingerprintStats(ctx, now, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[uint64]common.FingerprintStats{
+		1: {
+			WeeklyPrefixes:   4,
+			WeeklyProperties: 2,
+			SuspiciousDays:   2,
+		},
+		3: {
+			DailyPrefixes:   2,
+			DailyProperties: 2,
+		},
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("stats = %+v, want %+v", got, want)
+	}
+}
+
+func TestMemoryTimeSeriesRetrieveFingerprintStatsLimit(t *testing.T) {
+	ts := NewMemoryTimeSeries()
+	now := time.Date(2026, 1, 8, 12, 0, 0, 0, time.UTC)
+	var records []*common.AccessRecord
+	add := func(id uint64, at time.Time, count int) {
+		for i := range count {
+			records = append(records, &common.AccessRecord{
+				Fingerprint: id,
+				PuzzleID:    uint64(len(records) + 1),
+				Timestamp:   at,
+				PropertyID:  int32(i),
+				IPFamily:    4,
+				IPPrefix:    uint64(i),
+			})
+		}
+	}
+	for id := uint64(1); id <= 5; id++ {
+		add(id, now, 4)
+	}
+	add(6, now, 300)
+	// 28 weekly prefixes tie four today; 29 should outrank them.
+	yesterday := now.AddDate(0, 0, -1)
+	add(7, yesterday, 28)
+	add(8, yesterday, 29)
+	if err := ts.WriteAccessLogBatch(t.Context(), records); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ts.RetrieveFingerprintStats(t.Context(), now, common.FingerprintQueryParams{
+		Limit:              3,
+		SuspiciousPrefixes: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Today's profiles win ties against history, then the lowest ID wins.
+	want := map[uint64]common.FingerprintStats{
+		1: {
+			DailyPrefixes:   4,
+			DailyProperties: 4,
+		},
+		6: {
+			DailyPrefixes:   32,
+			DailyProperties: 256,
+		},
+		8: {
+			WeeklyPrefixes:   29,
+			WeeklyProperties: 29,
+			SuspiciousDays:   1,
+		},
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("top profiles = %+v, want %+v", got, want)
+	}
+}
+
+func TestMemoryTimeSeriesRetrieveFingerprintStatsErrors(t *testing.T) {
+	ts := NewMemoryTimeSeries()
+	now := time.Now()
+	for _, query := range []common.FingerprintQueryParams{
+		{SuspiciousPrefixes: 8},
+		{
+			Limit:              1_000_000,
+			SuspiciousPrefixes: 8,
+		},
+		{
+			Limit:              1,
+			SuspiciousPrefixes: 2,
+		},
+	} {
+		if _, err := ts.RetrieveFingerprintStats(t.Context(), now, query); !errors.Is(err, ErrInvalidInput) {
+			t.Errorf("query %+v: got %v, want ErrInvalidInput", query, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := ts.RetrieveFingerprintStats(ctx, now, common.FingerprintQueryParams{
+		Limit:              1,
+		SuspiciousPrefixes: 8,
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("got %v, want context.Canceled", err)
 	}
 }
 

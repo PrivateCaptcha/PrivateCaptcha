@@ -442,6 +442,11 @@ func run(ctx context.Context, cfg common.ConfigStore, stderr io.Writer, listener
 		GradualDataCleanup: cfg.Get(common.GradualDataCleanupKey),
 	})
 	jobs.AddLocked(2*time.Hour, &maintenance.PuzzleStatsFinalizationJob{Finalizer: timeSeriesDB})
+	// must be not locked for each server to have one
+	jobs.Add(&maintenance.FingerprintWarmupJob{
+		Levels: apiServer.Levels,
+		Count:  difficulty.MaxFingerprintSnapshotSize,
+	})
 	jobs.AddOneOff(&maintenance.WarmupPortalAuthJob{
 		Store:               businessDB,
 		RegistrationAllowed: config.AsBool(cfg.Get(common.RegistrationAllowedKey)),

@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
@@ -89,6 +90,42 @@ func TestManagerAddDefault(t *testing.T) {
 	}
 	if result.Added != 0 {
 		t.Errorf("Managed to add to full bucket")
+	}
+}
+
+func TestDrainingManagerExpiresAtLeakBoundary(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := NewDrainingManager[uint64](8, math.MaxUint32, 15*time.Second)
+		defer m.buckets.StopAllGoroutines()
+		m.Add(1, 1, time.Now())
+		m.Add(2, 1, time.Now())
+		time.Sleep(10 * time.Second)
+		m.Add(2, 1, time.Now())
+
+		time.Sleep(5 * time.Second)
+		if _, found := m.Level(1, time.Now()); found {
+			t.Error("single request still cached after one leak interval")
+		}
+		if level, found := m.Level(2, time.Now()); !found || level != 1 {
+			t.Fatalf("second request lost at first leak: level=%d found=%t", level, found)
+		}
+		time.Sleep(15*time.Second - time.Nanosecond)
+		if level, found := m.Level(2, time.Now()); !found || level != 1 {
+			t.Fatalf("bucket expired early: level=%d found=%t", level, found)
+		}
+		time.Sleep(time.Nanosecond)
+		if got := m.Add(2, 1, time.Now()); got.Found || got.CurrLevel != 1 {
+			t.Fatalf("expected a fresh bucket after the second leak, got %+v", got)
+		}
+	})
+}
+
+func TestDrainingManagerRetainsLargeBurst(t *testing.T) {
+	m := NewDrainingManager[uint64](8, math.MaxUint32, 15*time.Second)
+	defer m.buckets.StopAllGoroutines()
+	m.Add(1, math.MaxUint32, time.Now())
+	if got := m.Add(1, 1, time.Now()); !got.Found || got.Added != 0 {
+		t.Fatalf("overflowing drain duration lost a full bucket: %+v", got)
 	}
 }
 

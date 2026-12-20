@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,19 +43,27 @@ type PuzzleEngine interface {
 	Verify(ctx context.Context, payload puzzle.SolutionPayload, expectedOwner puzzle.OwnerIDSource, tnow time.Time) (*puzzle.VerifyResult, *dbgen.Property, error)
 }
 
+// Publish the header and its tracking policy together so puzzle requests never wait for Argon2id admission.
+type puzzleSettings struct {
+	fingerprintHeader string
+	trackNetwork      bool
+	argon2IDEnabled   bool
+}
+
 type Verifier struct {
 	Salt                    *puzzleSalt
 	UserFingerprintKey      *userFingerprintKey
 	FingerprintHeaderKey    common.ConfigItem
 	Argon2IDMemoryBudgetKey common.ConfigItem
 	MinSolveTimeAtMediumKey common.ConfigItem
-	FingerprintHeader       string
 	UAParser                *useragent.Parser
 	Store                   db.Implementor
 	TestPuzzle              puzzle.Puzzle
 	TestPuzzleData          *puzzle.PuzzlePayload
 	TestSolutions           puzzle.SolutionPayload
 	PropertyStats           *leakybucket.CircularBucketManager
+	rateLimitHeader         string
+	puzzleSettings          atomic.Pointer[puzzleSettings]
 	verificationMu          sync.RWMutex
 	verificationSemaphore   *semaphore.Weighted
 	verificationCapacityKiB int64
@@ -72,13 +81,13 @@ func NewVerifier(cfg common.ConfigStore, store db.Implementor, fingerprintHeader
 	budgetKey := cfg.Get(common.Argon2IDMemoryBudgetKey)
 	minSolveTimeKey := cfg.Get(common.MinSolveTimeAtMediumKey)
 	capacity := config.Argon2IDMemoryBudgetKiB(context.Background(), budgetKey, int64(puzzle.Argon2IDMemoryKiB))
-	return &Verifier{
+	v := &Verifier{
 		Salt:                    NewPuzzleSalt(cfg.Get(common.APISaltKey)),
 		UserFingerprintKey:      NewUserFingerprintKey(cfg.Get(common.UserFingerprintIVKey)),
 		FingerprintHeaderKey:    fingerprintHeaderKey,
 		Argon2IDMemoryBudgetKey: budgetKey,
 		MinSolveTimeAtMediumKey: minSolveTimeKey,
-		FingerprintHeader:       fingerprintHeaderKey.Value(),
+		rateLimitHeader:         cfg.Get(common.RateLimitHeaderKey).Value(),
 		UAParser:                uaParser,
 		Store:                   store,
 		TestPuzzle:              testPuzzle,
@@ -87,6 +96,10 @@ func NewVerifier(cfg common.ConfigStore, store db.Implementor, fingerprintHeader
 		verificationSemaphore:   semaphore.NewWeighted(capacity),
 		verificationCapacityKiB: capacity,
 	}
+	v.puzzleSettings.Store(&puzzleSettings{
+		argon2IDEnabled: capacity > 0,
+	})
+	return v
 }
 
 func (v *Verifier) Update(ctx context.Context) error {
@@ -107,26 +120,43 @@ func (v *Verifier) Update(ctx context.Context) error {
 		return err
 	}
 
-	v.FingerprintHeader = v.FingerprintHeaderKey.Value()
-	if len(v.FingerprintHeader) > 0 {
-		slog.DebugContext(ctx, "Using fingerprint header", "header", v.FingerprintHeader)
-	}
-
-	v.UpdateMemoryBudget(ctx)
-	v.updateMinSolveTimeAtMedium(ctx)
-
+	v.UpdateConfigs(ctx)
 	return nil
 }
 
-// UpdateMemoryBudget applies the current budget to future verifications.
-func (v *Verifier) UpdateMemoryBudget(ctx context.Context) {
+func shouldTrackNetwork(header, rateLimitHeader string) bool {
+	switch strings.ToLower(header) {
+	case "", strings.ToLower(rateLimitHeader),
+		"client-ip", "x-client-ip", "x-real-ip", "x-cluster-client-ip", "x-original-client-ip",
+		"forwarded", "forwarded-for", "x-forwarded-for", "x-original-forwarded-for", "x-forwarded-ip",
+		"cf-connecting-ip", "cf-connecting-ipv6", "cf-pseudo-ipv4", "true-client-ip", "fastly-client-ip",
+		"fly-client-ip", "x-envoy-external-address", "x-azure-clientip", "x-appengine-user-ip", "cloudfront-viewer-address":
+		return false
+	}
+	return true
+}
+
+func (v *Verifier) UpdateConfigs(ctx context.Context) {
+	v.updateMinSolveTimeAtMedium(ctx)
+	header := http.CanonicalHeaderKey(v.FingerprintHeaderKey.Value())
+	// Match NewIPAddrRateLimiter's startup header until restart, even when the fingerprint header reloads.
+	track := shouldTrackNetwork(header, v.rateLimitHeader)
+	if header != "" {
+		slog.DebugContext(ctx, "Using fingerprint header", "header", header, "track_networks", track)
+	}
 	capacity := config.Argon2IDMemoryBudgetKiB(ctx, v.Argon2IDMemoryBudgetKey, int64(puzzle.Argon2IDMemoryKiB))
+
 	v.verificationMu.Lock()
 	defer v.verificationMu.Unlock()
 	if v.verificationSemaphore == nil || capacity != v.verificationCapacityKiB {
 		v.verificationSemaphore = semaphore.NewWeighted(capacity)
 		v.verificationCapacityKiB = capacity
 	}
+	v.puzzleSettings.Store(&puzzleSettings{
+		fingerprintHeader: header,
+		trackNetwork:      track,
+		argon2IDEnabled:   capacity > 0,
+	})
 }
 
 func (v *Verifier) updateMinSolveTimeAtMedium(ctx context.Context) {
@@ -134,9 +164,7 @@ func (v *Verifier) updateMinSolveTimeAtMedium(ctx context.Context) {
 }
 
 func (v *Verifier) argon2IDEnabled() bool {
-	v.verificationMu.RLock()
-	defer v.verificationMu.RUnlock()
-	return v.verificationCapacityKiB > 0
+	return v.puzzleSettings.Load().argon2IDEnabled
 }
 
 func (v *Verifier) WriteTestPuzzle(w io.Writer) error {
@@ -473,6 +501,30 @@ func selectPropertyChallenge(selected dbgen.ChallengeType, logical uint8, captch
 	}
 }
 
+func (v *Verifier) requestFingerprint(r *http.Request, contextIP any) (fingerprint common.TFingerprint, trackNetworks bool) {
+	hash, err := blake2b.New256(v.UserFingerprintKey.Value())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "Failed to create blake2b hmac", common.ErrAttr(err))
+		return common.RandomFingerprint(), false
+	}
+
+	settings := v.puzzleSettings.Load()
+	var headerValue string
+	if settings.fingerprintHeader != "" {
+		headerValue = r.Header.Get(settings.fingerprintHeader)
+	}
+	if len(headerValue) > 0 && len(headerValue) <= 256 {
+		hash.Write([]byte(headerValue))
+		trackNetworks = settings.trackNetwork
+	} else if ip, ok := contextIP.(netip.Addr); ok {
+		hash.Write(ip.AsSlice())
+	} else {
+		slog.ErrorContext(r.Context(), "Rate limit context key type mismatch", "ip", contextIP)
+		hash.Write([]byte(r.RemoteAddr))
+	}
+	return binary.BigEndian.Uint64(hash.Sum(nil)), trackNetworks
+}
+
 func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, rulesPair *rules.RulesPair, ri *rules.RequestInfo) (puzzle.Puzzle, *dbgen.Property, error) {
 	ctx := r.Context()
 	property, isProperty := ctx.Value(common.PropertyContextKey).(*dbgen.Property)
@@ -507,32 +559,7 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 		return stubPuzzle, nil, nil
 	}
 
-	var fingerprint common.TFingerprint
-	hash, err := blake2b.New256(v.UserFingerprintKey.Value())
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to create blake2b hmac", common.ErrAttr(err))
-		fingerprint = common.RandomFingerprint()
-	} else {
-		written := false
-		if len(v.FingerprintHeader) > 0 {
-			if headerVal := r.Header.Get(v.FingerprintHeader); len(headerVal) > 0 && len(headerVal) <= 256 {
-				hash.Write([]byte(headerVal))
-				written = true
-			}
-		}
-		if !written {
-			if ip, ok := contextIP.(netip.Addr); ok {
-				hash.Write(ip.AsSlice())
-			} else {
-				slog.ErrorContext(ctx, "Rate limit context key type mismatch", "ip", contextIP)
-				hash.Write([]byte(r.RemoteAddr))
-			}
-		}
-		hmac := hash.Sum(nil)
-		truncatedHmac := hmac[:8]
-		fingerprint = binary.BigEndian.Uint64(truncatedHmac)
-	}
-
+	fingerprint, trackNetworks := v.requestFingerprint(r, contextIP)
 	tnow := time.Now()
 
 	var difficultyProperty difficulty.Property = difficulty.NewDBProperty(property)
@@ -566,6 +593,7 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 	}
 
 	accessRecord := v.createPuzzleAccess(difficultyProperty, fingerprint, result, tnow, ri)
+	accessRecord.TrackNetwork = trackNetworks
 	if accessErr := levels.RecordAccess(ctx, accessRecord); err == nil {
 		err = accessErr
 	}

@@ -39,7 +39,6 @@ const (
 	PuzzleStatsIPMonthlyTable        = "privatecaptcha.puzzle_stats_ip_monthly"
 	PuzzleStatsUserAgentDailyTable   = "privatecaptcha.puzzle_stats_user_agent_daily"
 	PuzzleStatsUserAgentMonthlyTable = "privatecaptcha.puzzle_stats_user_agent_monthly"
-	PuzzleStatsFingerprintDailyTable = "privatecaptcha.puzzle_stats_fingerprint_daily"
 
 	statsRefresh = 15 * time.Minute
 )
@@ -2930,13 +2929,12 @@ LIMIT 1`, clickhouse.Named("before", puzzleStatsDate(before))).Scan(&expiresMont
 	return true, nil
 }
 
-// PublishPuzzleStats replaces all daily aggregates for one outcome partition.
+// PublishPuzzleStats replaces only outcome aggregates since this partition cannot reconstruct issuance dates
 func (ts *TimeSeriesDB) PublishPuzzleStats(ctx context.Context, expiresOn time.Time) error {
 	expiresOn = expiresOn.UTC().Truncate(24 * time.Hour)
 	for _, table := range []string{
 		PuzzleStatsIPDailyTable,
 		PuzzleStatsUserAgentDailyTable,
-		PuzzleStatsFingerprintDailyTable,
 	} {
 		if err := ts.dropPuzzleStatsPartition(ctx, table, expiresOn); err != nil {
 			return err

@@ -34,6 +34,8 @@ func NewIPAddrBuckets(maxBuckets int, bucketCap uint32, leakInterval time.Durati
 }
 
 func NewIPAddrRateLimiter(header string, buckets *IPAddrBuckets) *httpRateLimiter[netip.Addr] {
+	// The verifier uses this same startup header to exclude IPs from local fingerprint tracking.
+	// Any future header reload must update both together.
 	var strategy realclientip.Strategy
 
 	if len(header) > 0 {

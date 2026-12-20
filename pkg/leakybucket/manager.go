@@ -39,24 +39,43 @@ func (r *AddResult) Remaining() TLevel {
 }
 
 func NewManager[TKey comparable, T any, TBucket BucketConstraint[TKey, T]](maxBuckets int, capacity TLevel, leakInterval time.Duration) *Manager[TKey, T, TBucket] {
+	expiry := otter.ExpiryAccessingFunc(func(e otter.Entry[TKey, TBucket]) time.Duration {
+		maxSafeTTL := time.Duration(math.MaxInt64 - e.SnapshotAtNano)
+		cap64 := int64(e.Value.Capacity())
+		intervalNs := int64(e.Value.LeakInterval())
+		if cap64 <= 0 || intervalNs <= 0 || cap64 > int64(maxSafeTTL)/intervalNs {
+			return maxSafeTTL
+		}
+		return time.Duration(cap64 * intervalNs)
+	})
+	return newManager[TKey, T](maxBuckets, capacity, leakInterval, expiry)
+}
+
+// NewDrainingManager forgets a constant-rate bucket once it drains. The next request starts a fresh leak interval.
+// Fingerprint difficulty buckets have effectively unlimited capacity, so NewManager's capacity-based expiry
+// would keep empty buckets in memory until eviction.
+func NewDrainingManager[TKey comparable](maxBuckets int, capacity TLevel, leakInterval time.Duration) *Manager[TKey, ConstLeakyBucket[TKey], *ConstLeakyBucket[TKey]] {
+	expiry := otter.ExpiryWritingFunc(func(e otter.Entry[TKey, *ConstLeakyBucket[TKey]]) time.Duration {
+		b := e.Value
+		if b.leakInterval <= 0 || int64(b.level) > math.MaxInt64/int64(b.leakInterval) {
+			return math.MaxInt64
+		}
+		// lastAccessTime is the last leak boundary, not necessarily the time of this write.
+		drainedAt := b.lastAccessTime.Add(time.Duration(b.level) * b.leakInterval)
+		// Otter keeps the old deadline for non-positive durations, including on restore.
+		return max(time.Nanosecond, drainedAt.Sub(e.SnapshotAt()))
+	})
+	return newManager[TKey, ConstLeakyBucket[TKey]](maxBuckets, capacity, leakInterval, expiry)
+}
+
+func newManager[TKey comparable, T any, TBucket BucketConstraint[TKey, T]](
+	maxBuckets int, capacity TLevel, leakInterval time.Duration, expiry otter.ExpiryCalculator[TKey, TBucket],
+) *Manager[TKey, T, TBucket] {
 	return &Manager[TKey, T, TBucket]{
 		buckets: otter.Must(&otter.Options[TKey, TBucket]{
-			MaximumSize:     maxBuckets,
-			InitialCapacity: max(100, maxBuckets/1000),
-			ExpiryCalculator: otter.ExpiryAccessingFunc[TKey, TBucket](func(e otter.Entry[TKey, TBucket]) time.Duration {
-				maxSafeTTL := time.Duration(math.MaxInt64 - e.SnapshotAtNano)
-				b := e.Value
-				cap64 := int64(b.Capacity())
-				intervalNs := int64(b.LeakInterval())
-				if cap64 <= 0 || intervalNs <= 0 || cap64 > math.MaxInt64/intervalNs {
-					return maxSafeTTL
-				}
-				ttl := time.Duration(cap64 * intervalNs)
-				if int64(ttl) > int64(maxSafeTTL) {
-					return maxSafeTTL
-				}
-				return ttl
-			}),
+			MaximumSize:      maxBuckets,
+			InitialCapacity:  max(100, maxBuckets/1000),
+			ExpiryCalculator: expiry,
 		}),
 		capacity:     capacity,
 		leakInterval: leakInterval,

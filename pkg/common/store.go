@@ -61,6 +61,7 @@ type TimeSeriesStore interface {
 	WriteVerifyLogBatch(ctx context.Context, records []*VerifyRecord) error
 	WriteFormSubmitBatch(ctx context.Context, records []*FormSubmitRecord) error
 	RetrievePropertyStatsSince(ctx context.Context, r *BackfillRequest, from time.Time) ([]*TimeCount, error)
+	RetrieveFingerprintStats(ctx context.Context, now time.Time, params FingerprintQueryParams) (map[TFingerprint]FingerprintStats, error)
 	RetrieveAccountStats(ctx context.Context, userID int32, from time.Time) ([]*OrgTimeCount, error)
 	RetrieveAccountStatsByPeriod(ctx context.Context, userID int32, from time.Time, period TimePeriod) ([]*OrgTimeCount, error)
 	// Account report methods return a non-nil entry for every distinct positive user ID.

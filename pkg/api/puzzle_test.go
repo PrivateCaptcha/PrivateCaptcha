@@ -37,7 +37,7 @@ const (
 
 type propertyLevelDifficulty struct{}
 
-func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic) uint8 {
+func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic, _ common.FingerprintStats) uint8 {
 	return uint8(property.Level())
 }
 
@@ -645,10 +645,10 @@ func TestArgonPropertyWithDisabledBudgetIssuesBlakePuzzle(t *testing.T) {
 
 	previousBudget := server.Verifier.Argon2IDMemoryBudgetKey
 	server.Verifier.Argon2IDMemoryBudgetKey = config.NewStaticValue(common.Argon2IDMemoryBudgetKey, "0")
-	server.Verifier.UpdateMemoryBudget(t.Context())
+	server.Verifier.UpdateConfigs(t.Context())
 	t.Cleanup(func() {
 		server.Verifier.Argon2IDMemoryBudgetKey = previousBudget
-		server.Verifier.UpdateMemoryBudget(t.Context())
+		server.Verifier.UpdateConfigs(t.Context())
 	})
 
 	response, err := puzzleSuiteEx(t.Context(), http.MethodGet, sitekey, property.Domain, "2")
@@ -936,50 +936,6 @@ func TestGetPuzzle(t *testing.T) {
 	noticeHeader := resp.Header.Values(common.HeaderWidgetNotice)
 	if len(noticeHeader) > 0 {
 		t.Errorf("Expected no notice header, got %q", noticeHeader)
-	}
-}
-
-func TestGetPuzzleWithFingerprintHeader(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping integration test")
-	}
-
-	ctx := t.Context()
-
-	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	property, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(user.ID, testPropertyDomain), org)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	original := server.Verifier.FingerprintHeader
-	server.Verifier.FingerprintHeader = "X-Fingerprint"
-	defer func() { server.Verifier.FingerprintHeader = original }()
-
-	sitekey := db.UUIDToSiteKey(property.ExternalID)
-
-	req, w, srv := buildPuzzleRequest(t, sitekey)
-	req.Header.Set("Origin", common_test.PrependProtocol(property.Domain))
-	req.Header.Set("X-Fingerprint", "test-fingerprint-value-12345")
-
-	srv.ServeHTTP(w, req)
-
-	resp := w.Result()
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Unexpected status code %d", resp.StatusCode)
-	}
-
-	p, _, err := parsePuzzle(resp)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	if p.IsZero() {
-		t.Error("Response puzzle is zero")
 	}
 }
 

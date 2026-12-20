@@ -172,10 +172,12 @@ func TestPuzzleRequestStats(t *testing.T) {
 
 type rateCapturingAlgorithm struct {
 	traffic leakybucket.PropertyTraffic
+	history common.FingerprintStats
 }
 
-func (a *rateCapturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ difficulty.Property, traffic leakybucket.PropertyTraffic) uint8 {
+func (a *rateCapturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ difficulty.Property, traffic leakybucket.PropertyTraffic, history common.FingerprintStats) uint8 {
 	a.traffic = traffic
+	a.history = history
 	return uint8(common.DifficultyLevelMedium)
 }
 
@@ -663,7 +665,28 @@ expires_on = {expires_on:Date}
 		t.FailNow()
 	}
 
-	if !t.Run("fingerprint partition", func(t *testing.T) {
+	if !t.Run("fingerprint issuance survives finalization", func(t *testing.T) {
+		// Publishing by expiration twice must leave the networks and properties counted by issuance intact
+		if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
+			Timestamp:   fingerprintExpiresAt,
+			ExpiresAt:   fingerprintExpiresAt.Add(time.Hour),
+			PuzzleID:    14,
+			PropertyID:  propertyID,
+			Fingerprint: 41,
+			IPFamily:    4,
+			IPPrefix:    0xc00002,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+		args := []any{clickhouse.Named("day", fingerprintExpiresAt.Format(time.DateOnly))}
+		assertFingerprintCounts(t, ctx, ts, "issued_on = {day:Date} AND fingerprint = 41", args, 1, 1)
+		// During a rolling upgrade the old server still drops this expiration partition before publishing outcomes
+		if _, err := ts.Clickhouse.ExecContext(ctx, `
+ALTER TABLE privatecaptcha.puzzle_stats_fingerprint_daily
+DROP PARTITION {day:Date}`, args...); err != nil {
+			t.Fatal(err)
+		}
+		assertFingerprintCounts(t, ctx, ts, "issued_on = {day:Date} AND fingerprint = 41", args, 1, 1)
 		insertPuzzleOutcome(t, ctx, ts, puzzleOutcomeRow{
 			expiresAt: fingerprintExpiresAt, userID: userID, orgID: orgID, propertyID: propertyID,
 			puzzleID: 10, fingerprint: 41, ipFamily: 4, ipPrefix: 0xc00002,
@@ -674,6 +697,23 @@ expires_on = {expires_on:Date}
 			puzzleID: 10, fingerprint: 41, ipFamily: 4, ipPrefix: 0xc00002,
 			browser: "Chrome", browserMajor: 120, statusCodes: []uint8{0}, statusCounts: []uint64{1},
 		})
+		insertPuzzleOutcome(t, ctx, ts, puzzleOutcomeRow{
+			expiresAt:   fingerprintExpiresAt,
+			propertyID:  propertyID,
+			puzzleID:    12,
+			fingerprint: 41,
+			ipFamily:    6,
+			ipPrefix:    0xc00002,
+		})
+		insertPuzzleOutcome(t, ctx, ts, puzzleOutcomeRow{
+			expiresAt:   fingerprintExpiresAt,
+			propertyID:  otherPropertyID + 1,
+			puzzleID:    13,
+			fingerprint: 41,
+		})
+		if err := ts.PublishPuzzleStats(ctx, fingerprintExpiresAt); err != nil {
+			t.Fatal(err)
+		}
 		processed, err := ts.FinalizeNextPuzzleStats(ctx, now)
 		if err != nil {
 			t.Fatal(err)
@@ -681,10 +721,7 @@ expires_on = {expires_on:Date}
 		if !processed {
 			t.Fatal("expected recent fingerprint partition to be finalized")
 		}
-		assertFingerprintPropertyUniq(t, ctx, ts, `
-		expires_on = {expires_on:Date} AND fingerprint = 41`, []any{
-			clickhouse.Named("expires_on", fingerprintExpiresAt.Format(time.DateOnly)),
-		}, 2)
+		assertFingerprintCounts(t, ctx, ts, "issued_on = {day:Date} AND fingerprint = 41", args, 1, 1)
 	}) {
 		t.FailNow()
 	}
@@ -1304,18 +1341,18 @@ WHERE `+where, args...).Scan(&actualRows, &actualSuccessful, &actualFailed)
 	}
 }
 
-func assertFingerprintPropertyUniq(t *testing.T, ctx context.Context, ts *db.TimeSeriesDB, where string, args []any, want uint64) {
+func assertFingerprintCounts(t *testing.T, ctx context.Context, ts *db.TimeSeriesDB, where string, args []any, wantProperties, wantPrefixes uint64) {
 	t.Helper()
-	var actual uint64
+	var properties, prefixes uint64
 	err := ts.Clickhouse.QueryRowContext(ctx, `
-SELECT uniqMerge(property_uniq)
-FROM privatecaptcha.puzzle_stats_fingerprint_daily
-WHERE `+where, args...).Scan(&actual)
+SELECT uniqMerge(property_uniq), uniqMerge(ip_uniq)
+FROM privatecaptcha.puzzle_stats_fingerprint_issued_daily
+WHERE `+where, args...).Scan(&properties, &prefixes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if actual != want {
-		t.Fatalf("unique properties = %d, want %d", actual, want)
+	if properties != wantProperties || prefixes != wantPrefixes {
+		t.Fatalf("distinct properties/prefixes = %d/%d, want %d/%d", properties, prefixes, wantProperties, wantPrefixes)
 	}
 }
 

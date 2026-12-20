@@ -10,7 +10,13 @@ import (
 )
 
 type Algorithm interface {
-	Difficulty(propertyData *leakybucket.AddResult, userData *leakybucket.AddResult, property Property, traffic leakybucket.PropertyTraffic) uint8
+	Difficulty(
+		propertyData *leakybucket.AddResult,
+		userData *leakybucket.AddResult,
+		property Property,
+		traffic leakybucket.PropertyTraffic,
+		history common.FingerprintStats,
+	) uint8
 }
 
 // Unlike SaaS version, self-hosting installation has no privilege of having enriched (or even aggregated) global
@@ -27,7 +33,13 @@ func NewDifficultyAlgorithm(propertyBucketSize time.Duration) *SelfHostingAlgori
 	}
 }
 
-func (a *SelfHostingAlgorithm) Difficulty(propertyData *leakybucket.AddResult, userData *leakybucket.AddResult, property Property, traffic leakybucket.PropertyTraffic) uint8 {
+func (a *SelfHostingAlgorithm) Difficulty(
+	propertyData *leakybucket.AddResult,
+	userData *leakybucket.AddResult,
+	property Property,
+	traffic leakybucket.PropertyTraffic,
+	history common.FingerprintStats,
+) uint8 {
 	minDifficulty := float64(max(int16(common.MinDifficultyLevel), min(property.Level(), int16(common.MaxDifficultyLevel))))
 
 	growth := growthMultiplier(property.Growth())
@@ -41,7 +53,79 @@ func (a *SelfHostingAlgorithm) Difficulty(propertyData *leakybucket.AddResult, u
 		traffic.VerificationRate,
 		minDifficulty,
 		growth,
+		FingerprintDifficulty(history),
 	)
+}
+
+// Both stores use the same cutoffs as the scorer. Once a count earns the maximum score, returning a larger
+// number adds no information. Weekly counts need seven times the daily limits because we divide them by seven.
+const (
+	FingerprintHistoryDays       = 7
+	FingerprintPrefixAllowance   = 2
+	FingerprintPropertyAllowance = 1
+	fingerprintPrefixDoublings   = 4
+	fingerprintPropertyDoublings = 8
+	FingerprintDailyPrefixCap    = FingerprintPrefixAllowance << fingerprintPrefixDoublings
+	FingerprintDailyPropertyCap  = FingerprintPropertyAllowance << fingerprintPropertyDoublings
+)
+
+// FingerprintDifficulty adds work when a client profile rotates through many networks. An attacker can spread
+// requests across IPs and stay below live rate limits, yet keep using the same profile. We count the distinct
+// IPv4 /24 and IPv6 /48 prefixes that requested puzzles with that fingerprint.
+//
+// NOTE: (unlikely, but) unrelated browsers can share a JA4 and also we have a fallback based on an IP (for misconfiguration)
+//
+// People switch networks in normal use. Fukuda, Asai and Nagami (IMC 2015, section 3.4, table 5) found that
+// about 40% of WiFi users in their Tokyo sample connected to at least two access points in a day. On 3.2% of
+// user-days they used four or more. Several access points can share a public IP, and one device can use IPv4,
+// IPv6, a VPN or a mobile carrier.
+// https://conferences2.sigcomm.org/imc/2015/papers/p253.pdf
+//
+// requestsToDifficulty scales live traffic with growth but adds these levels directly. This gives network rotation
+// the same cost on slow and fast settings. Constant difficulty ignores both signals.
+func FingerprintDifficulty(stats common.FingerprintStats) float64 {
+	const (
+		// Allow two networks "for free", for example home and mobile. Each doubling after that adds four levels:
+		// 4, 8, 16 and 32 networks add 4, 8, 12 and 16 levels. Eight levels double the work, so even an attack
+		// on a single property can cost 4x as much from network rotation alone.
+		networkCap   = 16.0
+		networkSlope = networkCap / fingerprintPrefixDoublings
+
+		// Visiting several properties is a weaker signal because one operator can run several sites for the same
+		// audience. Each doubling above one property adds half a level, so 16 add just two levels. We stop at
+		// four levels to limit the cost of visiting many sites to sqrt(2) times the work.
+		propertyCap   = 4.0
+		propertySlope = propertyCap / fingerprintPropertyDoublings
+
+		// Repeated rotation can add up to four levels, just like visiting many sites. Together they can only
+		// raise the total from 16 to 20 levels. That limits the cost for shared profiles to 2^(20/8) ~ 5.66x.
+		persistenceCap = 4
+		totalCap       = networkCap + propertyCap
+	)
+
+	// Use the last week so rotation still costs work on the first request today. Count each network or property
+	// once across the week and divide by seven, including quiet days. A past burst then needs seven times today's
+	// spread to have the same effect. Take the larger score so revisiting the same networks does not pay twice.
+	weeklyPrefixes := float64(stats.WeeklyPrefixes) / FingerprintHistoryDays
+	daily := spreadLevels(float64(stats.DailyPrefixes), FingerprintPrefixAllowance, networkSlope, networkCap)
+	weekly := spreadLevels(weeklyPrefixes, FingerprintPrefixAllowance, networkSlope, networkCap)
+
+	// Reusing the same eight networks on five days looks like a single day in the weekly count. So count days
+	// with at least eight networks separately: that is where the work doubles, well above ordinary movement.
+	// Each such day adds one level at 32 networks today, half a level at eight and nothing at two. This only
+	// increases the cost of rotation seen today. Stop at four days because that already covers most of the week.
+	persistence := float64(min(stats.SuspiciousDays, persistenceCap)) * daily / networkCap
+
+	properties := max(float64(stats.DailyProperties), float64(stats.WeeklyProperties)/FingerprintHistoryDays)
+	propertyLevels := spreadLevels(properties, FingerprintPropertyAllowance, propertySlope, propertyCap)
+	return min(totalCap, max(daily, weekly)+persistence+propertyLevels)
+}
+
+func spreadLevels(count, allowance, levelsPerDoubling, maxLevels float64) float64 {
+	if count <= allowance {
+		return 0
+	}
+	return min(maxLevels, levelsPerDoubling*math.Log2(count/allowance))
 }
 
 /*
@@ -88,6 +172,7 @@ func (a *SelfHostingAlgorithm) requestsToDifficulty(
 	verificationRate float64,
 	baseDifficulty float64,
 	growth float64,
+	historyLevels float64,
 ) uint8 {
 	if baseDifficulty >= 255.0 {
 		return 255
@@ -118,7 +203,9 @@ func (a *SelfHostingAlgorithm) requestsToDifficulty(
 	rawPressure := userRawPressure + propertyRawPressure
 
 	headroom := headroomDifficulty / 8.0
-	effectivePressure := math.Min(headroom, growth*rawPressure)
+	// Growth scales only live traffic. Applying it to history would weaken rotation detection on slow settings
+	// and exceed the 20-level cap on fast ones. Convert history to work doublings, then clamp and round once.
+	effectivePressure := math.Min(headroom, growth*rawPressure+historyLevels/8.0)
 	difficulty := baseDifficulty + math.Round(8.0*effectivePressure)
 	if difficulty >= 255.0 {
 		return 255

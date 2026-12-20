@@ -153,7 +153,7 @@ func TestArgon2IDDisabledVerification(t *testing.T) {
 	argon := &admissionTestPayload{SolutionPayload: puzzle.NewStubPayload(p)}
 
 	item.value = "0"
-	verifier.UpdateMemoryBudget(t.Context())
+	verifier.UpdateConfigs(t.Context())
 	if verifier.argon2IDEnabled() {
 		t.Fatal("Argon2ID is still enabled")
 	}
@@ -168,7 +168,7 @@ func TestArgon2IDDisabledVerification(t *testing.T) {
 	}
 
 	item.value = "16"
-	verifier.UpdateMemoryBudget(t.Context())
+	verifier.UpdateConfigs(t.Context())
 	if _, result, err := verifier.verifyPayload(t.Context(), argon, nil, false); err != nil || result != puzzle.VerifyNoError || argon.calls != 1 {
 		t.Fatalf("re-enabled Argon2ID: result = %v, err = %v, calls = %d", result, err, argon.calls)
 	}
@@ -276,7 +276,7 @@ func TestMemoryBudgetUpdateWaitsForActiveVerification(t *testing.T) {
 	item.value = "32"
 	updated := make(chan struct{})
 	go func() {
-		verifier.UpdateMemoryBudget(t.Context())
+		verifier.UpdateConfigs(t.Context())
 		close(updated)
 	}()
 	select {
