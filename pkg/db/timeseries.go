@@ -180,7 +180,7 @@ func (ts *TimeSeriesDB) WriteAccessLogBatch(ctx context.Context, records []*comm
 	}))
 	batch, err := scope.PrepareContext(insertCtx,
 		fmt.Sprintf(
-			"INSERT INTO %s (user_id, org_id, property_id, fingerprint, timestamp, rule_id, puzzle_id, expires_at, ip_family, ip_prefix, browser, browser_major, os, device)",
+			"INSERT INTO %s (user_id, org_id, property_id, fingerprint, timestamp, rule_id, puzzle_id, expires_at, ip_family, ip_prefix, browser, browser_major, os, device, difficulty)",
 			AccessLogTableName,
 		),
 	)
@@ -195,7 +195,7 @@ func (ts *TimeSeriesDB) WriteAccessLogBatch(ctx context.Context, records []*comm
 			expiresAt = time.Unix(0, 0)
 		}
 		_, err = batch.ExecContext(ctx, r.UserID, r.OrgID, r.PropertyID, r.Fingerprint, r.Timestamp.UTC(), r.RuleID,
-			r.PuzzleID, expiresAt.UTC(), r.IPFamily, r.IPPrefix, r.Browser, r.BrowserMajor, r.OS, r.Device)
+			r.PuzzleID, expiresAt.UTC(), r.IPFamily, r.IPPrefix, r.Browser, r.BrowserMajor, r.OS, r.Device, r.Difficulty)
 		if err != nil {
 			slog.ErrorContext(ctx, "Failed to exec insert for record", common.ErrAttr(err), "index", i)
 			return err

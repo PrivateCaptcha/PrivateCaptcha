@@ -115,6 +115,7 @@ func TestPuzzleRequestStats(t *testing.T) {
 		OrgOwnerID:       pgtype.Int4{Valid: true, Int32: 3},
 		Level:            pgtype.Int2{Valid: true, Int16: int16(common.DifficultyLevelMedium)},
 		Growth:           dbgen.DifficultyGrowthMedium,
+		Challenge:        dbgen.ChallengeTypeArgon2ID,
 		ValidityInterval: puzzle.MaxValidityPeriod,
 	}
 	capture := &capturingTimeSeries{
@@ -147,9 +148,15 @@ func TestPuzzleRequestStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if issued.Challenge() != puzzle.ChallengeArgon2ID {
+		t.Fatal("expected an Argon2id puzzle with a different wire difficulty")
+	}
 
 	select {
 	case record := <-capture.accessRecords:
+		if want := issued.Difficulty() + puzzle.Argon2IDDifficultyOffset; record.Difficulty != want {
+			t.Errorf("Difficulty = %d, want logical difficulty %d", record.Difficulty, want)
+		}
 		if record.RuleID != ruleID {
 			t.Errorf("RuleID = %d, want %d", record.RuleID, ruleID)
 		}
@@ -260,6 +267,58 @@ func TestVerifierBalancesStubVerificationStats(t *testing.T) {
 	if rate := verifier.PropertyStats.VerificationRate(42, tnow); rate != 1.0 {
 		t.Errorf("Stub verification rate = %v, want 1", rate)
 	}
+}
+
+func TestRequestDifficultyRollups(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	ts, ok := timeSeries.(*db.TimeSeriesDB)
+	if !ok {
+		t.Skip("skipping ClickHouse integration test")
+	}
+
+	ctx := common.TraceContext(t.Context(), t.Name())
+	const propertyID = 400007
+	hour := time.Now().UTC().Truncate(time.Hour).Add(time.Hour)
+	next := hour.Add(5 * time.Minute)
+	record := func(at time.Time, level uint8) *common.AccessRecord {
+		return &common.AccessRecord{
+			UserID:     10,
+			OrgID:      11,
+			PropertyID: propertyID,
+			Timestamp:  at,
+			Difficulty: level,
+		}
+	}
+	// Split the first bucket across batches. Missing difficulty still counts as a request.
+	for _, batch := range [][]*common.AccessRecord{
+		{record(hour, 152), record(hour, 158)},
+		{record(hour, 170), record(hour, 0), record(next, 199)},
+	} {
+		if err := ts.WriteAccessLogBatch(ctx, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(table string, at time.Time, wantCount uint64, wantAvg float64) {
+		t.Helper()
+		var count uint64
+		var avg float64
+		if err := ts.Clickhouse.QueryRowContext(ctx, `
+SELECT sum(count), avgMerge(avg_difficulty)
+FROM `+table+` FINAL
+WHERE property_id = {property_id:UInt32} AND timestamp = {at:DateTime}`,
+			clickhouse.Named("property_id", uint32(propertyID)), clickhouse.DateNamed("at", at, clickhouse.Seconds)).Scan(&count, &avg); err != nil {
+			t.Fatal(err)
+		}
+		if count != wantCount || avg != wantAvg {
+			t.Errorf("%s at %s: count %d, average %v, want %d and %v", table, at, count, avg, wantCount, wantAvg)
+		}
+	}
+	check(db.AccessLogTableName5m, hour, 4, 160)
+	check(db.AccessLogTableName5m, next, 1, 199)
+	check(db.AccessLogTableName1h, hour, 5, 169.75)
 }
 
 func TestPuzzleOutcomeCorrelation(t *testing.T) {

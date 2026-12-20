@@ -78,6 +78,7 @@ type AccessRecord struct {
 	Device       string
 	BrowserMajor uint16
 	IPFamily     uint8
+	Difficulty   uint8 // Logical difficulty before challenge encoding, or zero when unavailable.
 	TrackNetwork bool
 }
 

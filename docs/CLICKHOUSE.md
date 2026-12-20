@@ -18,6 +18,19 @@ flowchart LR
 
 `puzzle_outcomes_recent` joins issued and verify events by `(expires_on, property_id, puzzle_id)`. Daily rows retain property and detailed IP/UA dimensions. Monthly rows retain only attempted puzzles, collapse `property_id` and UA major version, and store success plus failed-only counts. See [migrations 000016](../pkg/db/migrations/clickhouse/000016_create_puzzle_outcomes.up.sql) and [000017](../pkg/db/migrations/clickhouse/000017_create_puzzle_stats_daily.up.sql).
 
+## Effective puzzle difficulty
+
+`request_logs_5m` and `request_logs_1h` store the average logical difficulty returned by `DifficultyEx` after applying rules and traffic adjustments, before challenge-specific encoding. Stub backfills and older writers supply no measurement (zero). They contribute to `count` only. A bucket with no measurements returns `NaN`.
+
+Use `avgMerge` on either table to weight each measured request equally across batches and time buckets:
+
+```sql
+SELECT property_id, timestamp, sum(count) AS requests, avgMerge(avg_difficulty) AS difficulty
+FROM privatecaptcha.request_logs_1h
+GROUP BY property_id, timestamp
+ORDER BY timestamp DESC;
+```
+
 ## Finalization
 
 Partition is finalized by our maintenance job `PuzzleStatsFinalizationJob`. Each run uses a two-hour ingestion grace period, drains up to three oldest daily partitions, then processes at most one month only when no eligible daily partition remains. Finalizer eligibility also uses ClickHouse's UTC clock, so its cutoff cannot force an open cohort closed. See [`PuzzleStatsFinalizationJob`](../pkg/maintenance/puzzle_stats.go) and its [registration](../cmd/server/main.go#L446).

@@ -593,6 +593,7 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 	}
 
 	accessRecord := v.createPuzzleAccess(difficultyProperty, fingerprint, result, tnow, ri)
+	accessRecord.Difficulty = puzzleDifficulty
 	accessRecord.TrackNetwork = trackNetworks
 	if accessErr := levels.RecordAccess(ctx, accessRecord); err == nil {
 		err = accessErr
