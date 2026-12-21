@@ -18,7 +18,6 @@ import (
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/puzzle"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/session"
-	"golang.org/x/net/idna"
 )
 
 const (
@@ -337,9 +336,11 @@ func (s *Server) validateDomainName(ctx context.Context, domain string, ignoreRe
 		return status
 	}
 
-	ascii, err := idna.Lookup.ToASCII(domain)
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to convert domain name to ASCII", "domain", domain, common.ErrAttr(err))
+	ascii, ok := db.CanonicalPropertyDomain(ctx, domain)
+	if !ok {
+		if ascii == "" {
+			return common.StatusPropertyDomainEmptyError
+		}
 		return common.StatusPropertyDomainNameInvalidError
 	}
 
@@ -508,7 +509,7 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 	}
 
 	renderCtx.Domain = strings.TrimSpace(r.FormValue(common.ParamDomain))
-	domain, err := common.ParseDomainName(renderCtx.Domain)
+	domain, err := common.ParseDomainHost(renderCtx.Domain)
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to parse domain name", "domain", renderCtx.Domain, common.ErrAttr(err))
 		renderCtx.DomainError = common.StatusPropertyDomainFormatError.String()

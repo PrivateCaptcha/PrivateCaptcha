@@ -529,13 +529,16 @@ func TestCanonicalPropertyDomain(t *testing.T) {
 	}{
 		{domain: "", ascii: ""},
 		{domain: "Example.com", ascii: "example.com"},
+		{domain: "Example.com.", ascii: "example.com"},
 		{domain: "Example.com\u3002", ascii: "example.com"},
+		{domain: "\u0130.example", ascii: "xn--i-9bb.example"},
+		{domain: "i\u0307.example", ascii: "xn--i-9bb.example"},
 		{domain: "g\u00f6\u00f6gle.com", ascii: "xn--ggle-5qaa.com"},
 		{domain: "xn--ggle-5qaa.com", ascii: "xn--ggle-5qaa.com"},
 		{domain: "bu\u0308cher.example", ascii: "xn--bcher-kva.example"},
 	} {
-		if got, ok := canonicalPropertyDomain(t.Context(), tc.domain); !ok || got != tc.ascii {
-			t.Errorf("canonicalPropertyDomain(%q) = %q, want %q", tc.domain, got, tc.ascii)
+		if got, ok := CanonicalPropertyDomain(t.Context(), tc.domain); !ok || got != tc.ascii {
+			t.Errorf("CanonicalPropertyDomain(%q) = %q, want %q", tc.domain, got, tc.ascii)
 		}
 	}
 	if propertyDomainOverride(t.Context(), "invalid\xff.com").Valid {
@@ -894,6 +897,12 @@ func TestBusinessStoreImplValidatePropertyDomain(t *testing.T) {
 	}{
 		{domain: strings.Repeat("a.", 128) + "example.com", trial: true, want: common.StatusPropertyDomainNameInvalidError},
 		{domain: "invalid\xff.com", trial: true, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: ".example.com", trial: true, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: "a..example.com", trial: true, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: "a.\u00ad.example.com", trial: true, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: "example.com..", trial: false, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: "example.com\u3002.", trial: false, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: "example.com.", trial: false, want: common.StatusOK},
 		{domain: "example.com", trial: true, want: common.StatusFailure},
 		{domain: "example.com", trial: false, want: common.StatusOK},
 		{domain: "", trial: true, want: common.StatusOK},

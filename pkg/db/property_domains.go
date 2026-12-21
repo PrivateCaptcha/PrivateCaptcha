@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
@@ -13,21 +14,33 @@ import (
 	"golang.org/x/net/publicsuffix"
 )
 
-func canonicalPropertyDomain(ctx context.Context, domain string) (string, bool) {
+func CanonicalPropertyDomain(ctx context.Context, domain string) (string, bool) {
 	if domain == "" {
 		return "", true
 	}
 	ascii, err := idna.Lookup.ToASCII(domain)
 	ascii = strings.TrimSuffix(ascii, ".")
-	if err != nil || ascii == "" {
+	if err != nil {
 		slog.WarnContext(ctx, "Failed to normalize property domain", "domain", domain, common.ErrAttr(err))
 		return domain, false
+	}
+	if ascii == "" || strings.HasPrefix(ascii, ".") || strings.HasSuffix(ascii, ".") || strings.Contains(ascii, "..") {
+		return ascii, false
 	}
 	return ascii, true
 }
 
+// Lowercasing Unicode before IDNA can change the hostname (for example, U+0130).
+func PropertyDomainForStorage(domain string) string {
+	domain = strings.TrimSuffix(domain, ".")
+	if utf8.RuneCountInString(domain) == len(domain) {
+		return strings.ToLower(domain)
+	}
+	return domain
+}
+
 func propertyDomainOverride(ctx context.Context, domain string) pgtype.Text {
-	ascii, ok := canonicalPropertyDomain(ctx, domain)
+	ascii, ok := CanonicalPropertyDomain(ctx, domain)
 	if !ok {
 		return pgtype.Text{}
 	}
@@ -94,7 +107,7 @@ func (s *BusinessStore) ConfigureServiceDomains(ctx context.Context, hosts ...st
 		if host == "" || common.IsIPAddress(host) {
 			continue
 		}
-		domain, _ := canonicalPropertyDomain(ctx, host)
+		domain, _ := CanonicalPropertyDomain(ctx, host)
 		if root, err := publicsuffix.EffectiveTLDPlusOne(domain); err == nil {
 			domain = root
 		}

@@ -352,6 +352,13 @@ func TestReadCreatePropertiesRequestNormalizesDomainCase(t *testing.T) {
 		{name: "MixedCaseSubdomain", input: "sub.Example.com", want: "sub.example.com", status: common.StatusOK},
 		{name: "LowercaseUnchanged", input: "example.com", want: "example.com", status: common.StatusOK},
 		{name: "SchemeMixedCase", input: "https://Example.com", want: "example.com", status: common.StatusOK},
+		{name: "RootDot", input: "https://Example.com./", want: "example.com", status: common.StatusOK},
+		{name: "DottedI", input: "\u0130.example", want: "\u0130.example", status: common.StatusOK},
+		{name: "EmptyLabel", input: "a..example.com", status: common.StatusPropertyDomainNameInvalidError},
+		{name: "RepeatedRoot", input: "https://example.com../", status: common.StatusPropertyDomainNameInvalidError},
+		{name: "MixedDots", input: "example.com\u3002.", status: common.StatusPropertyDomainNameInvalidError},
+		{name: "LocalhostRoot", input: "localhost.", status: common.StatusPropertyDomainLocalhostError},
+		{name: "IPRoot", input: "192.168.1.1.", status: common.StatusPropertyDomainIPAddrError},
 	}
 
 	for _, tc := range cases {
@@ -366,6 +373,9 @@ func TestReadCreatePropertiesRequestNormalizesDomainCase(t *testing.T) {
 			}
 			if status != tc.status {
 				t.Fatalf("status = %s, want %s", status, tc.status)
+			}
+			if !status.Success() {
+				return
 			}
 			if len(inputs) != 1 {
 				t.Fatalf("input count = %d, want 1", len(inputs))

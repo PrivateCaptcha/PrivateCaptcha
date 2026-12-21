@@ -205,7 +205,7 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 	}
 
 	renderCtx.Domain = strings.TrimSpace(r.FormValue(common.ParamDomain))
-	domain, err := common.ParseDomainName(renderCtx.Domain)
+	domain, err := common.ParseDomainHost(renderCtx.Domain)
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to parse domain name", "domain", renderCtx.Domain, common.ErrAttr(err))
 		renderCtx.DomainError = common.StatusPropertyDomainFormatError.String()

@@ -1170,6 +1170,10 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 	seed(domain, false)
 	seed("b\u00fccher.example", true)
 	seed("app."+domain, true)
+	dottedI := seed("\u0130.example", true)
+	if dottedI.Domain != "\u0130.example" || dottedI.DomainASCII != db.Text("xn--i-9bb.example") || !isOriginAllowed("xn--i-9bb.example", dottedI) {
+		t.Fatalf("unexpected dotted I domains: %q, %v", dottedI.Domain, dottedI.DomainASCII)
+	}
 
 	results, err := server.doCreateProperties(ctx, slog.Default(), user, &asyncTaskCreateProperties{
 		OrgID: org.ID,
@@ -1215,6 +1219,12 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 		}
 	}
 	check("Protected parent", "dev.app."+domain, true, common.StatusPropertyDomainTakenError)
+	check("Empty label", "dev..app."+domain, true, common.StatusPropertyDomainNameInvalidError)
+	check("Repeated root", "reserved.example..", false, common.StatusPropertyDomainNameInvalidError)
+	check("Dotted I", "\u0130.example", true, common.StatusPropertyDomainTakenError)
+	check("Decomposed I", "i\u0307.example", true, common.StatusPropertyDomainTakenError)
+	check("Punycode I", "xn--i-9bb.example", true, common.StatusPropertyDomainTakenError)
+	check("Plain I", "i.example", true, common.StatusOK)
 	check("Protected IDN", "one.two.xn--bcher-kva.example", true, common.StatusPropertyDomainTakenError)
 	check("Nontrial", domain, false, common.StatusOK)
 	check("Trial copy cannot grant access", domain, true, common.StatusPropertyDomainTakenError)

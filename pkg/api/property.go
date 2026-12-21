@@ -22,7 +22,6 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/puzzle"
 
 	"github.com/jpillora/backoff"
-	"golang.org/x/net/idna"
 )
 
 const (
@@ -266,7 +265,7 @@ func (s *Server) readCreatePropertiesRequest(ctx context.Context, r *http.Reques
 
 		domain := ""
 		if len(input.Domain) > 0 {
-			parsed, err := common.ParseDomainName(input.Domain)
+			parsed, err := common.ParseDomainHost(input.Domain)
 			if err != nil && !errors.Is(err, common.ErrEmptyDomain) {
 				ilog.WarnContext(ctx, "Failed to parse domain name", common.ErrAttr(err))
 				return nil, common.StatusPropertyDomainFormatError, nil
@@ -281,11 +280,17 @@ func (s *Server) readCreatePropertiesRequest(ctx context.Context, r *http.Reques
 					ilog.WarnContext(ctx, "Property domain name is IP")
 					return nil, common.StatusPropertyDomainIPAddrError, nil
 				}
-				if _, err := idna.Lookup.ToASCII(domain); err != nil {
-					ilog.WarnContext(ctx, "Failed to convert domain name to ASCII", common.ErrAttr(err))
+				ascii, ok := db.CanonicalPropertyDomain(ctx, domain)
+				if !ok {
 					return nil, common.StatusPropertyDomainNameInvalidError, nil
 				}
-				domain = strings.ToLower(domain)
+				if common.IsLocalhost(ascii) {
+					return nil, common.StatusPropertyDomainLocalhostError, nil
+				}
+				if common.IsIPAddress(ascii) {
+					return nil, common.StatusPropertyDomainIPAddrError, nil
+				}
+				domain = db.PropertyDomainForStorage(domain)
 			}
 			// err == ErrEmptyDomain: a non-empty raw input parsed to empty;
 			// leave domain == "" so the feature-flag gate below decides it.
@@ -525,7 +530,7 @@ func (s *Server) doCreateProperty(
 	domain := ""
 	if len(property.Domain) > 0 {
 		var err error
-		domain, err = common.ParseDomainName(property.Domain)
+		domain, err = common.ParseDomainHost(property.Domain)
 		if err != nil && !errors.Is(err, common.ErrEmptyDomain) {
 			tlog.WarnContext(ctx, "Failed to parse domain name", "domain", property.Domain, common.ErrAttr(err))
 			return common.StatusPropertyDomainFormatError

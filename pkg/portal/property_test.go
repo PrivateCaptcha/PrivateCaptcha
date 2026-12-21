@@ -85,6 +85,10 @@ func TestValidateDomainNameRejectsEmptyNormalization(t *testing.T) {
 		{name: "IPv4", domain: "8.8.8.8", ignoreResolve: true, wantStatus: common.StatusPropertyDomainIPAddrError},
 		{name: "Empty", domain: "", ignoreResolve: true, wantStatus: common.StatusPropertyDomainEmptyError},
 		{name: "InvalidIDNA", domain: "_.example.com", ignoreResolve: true, wantStatus: common.StatusPropertyDomainNameInvalidError},
+		{name: "EmptyLabel", domain: "a..example.com", ignoreResolve: true, wantStatus: common.StatusPropertyDomainNameInvalidError},
+		{name: "RepeatedRoot", domain: "example.com..", ignoreResolve: true, wantStatus: common.StatusPropertyDomainNameInvalidError},
+		{name: "MixedDots", domain: "example.com\u3002.", ignoreResolve: true, wantStatus: common.StatusPropertyDomainNameInvalidError},
+		{name: "RootDot", domain: "example.com.", ignoreResolve: true, wantStatus: common.StatusOK},
 		{name: "ValidMixedCaseIgnoredResolve", domain: "Example.com", ignoreResolve: true, wantStatus: common.StatusOK},
 	}
 
@@ -503,6 +507,7 @@ func TestTrialPropertyDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	const domain = "xn--bcher-kva.portal-trial.example.com"
+	const unicodeDomain = "B\u00dcCHER.portal-trial.example.com"
 	if _, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(owner.ID, domain), original); err != nil {
 		t.Fatal(err)
 	}
@@ -514,10 +519,10 @@ func TestTrialPropertyDomain(t *testing.T) {
 		t.Fatal(err)
 	}
 	orgID := server.IDHasher.Encrypt(int(org.ID))
-	request := func(endpoint string) *http.Request {
+	request := func(endpoint, host string) *http.Request {
 		values := url.Values{
 			common.ParamName:        {"Trial site"},
-			common.ParamDomain:      {"B\u00dcCHER.portal-trial.example.com"},
+			common.ParamDomain:      {host},
 			common.ParamIgnoreError: {"true"},
 			common.ParamURL:         {"https://hooks.example.com/submit"},
 		}
@@ -529,11 +534,19 @@ func TestTrialPropertyDomain(t *testing.T) {
 		return req
 	}
 
-	vm, err := server.postNewOrgProperty(httptest.NewRecorder(), request(common.PropertyEndpoint))
+	vm, err := server.postNewOrgProperty(httptest.NewRecorder(), request(common.PropertyEndpoint, unicodeDomain+".."))
+	if err != nil || vm.View != createPropertyTemplate || vm.Model.(*propertyWizardRenderContext).DomainError != common.StatusPropertyDomainNameInvalidError.String() {
+		t.Fatalf("expected invalid domain error for property, got %v, %v", vm, err)
+	}
+	vm, err = server.postNewOrgForm(httptest.NewRecorder(), request(common.FormEndpoint, unicodeDomain+".."))
+	if err != nil || vm.View != formWizardNewTemplate || vm.Model.(*formWizardRenderContext).DomainError != common.StatusPropertyDomainNameInvalidError.String() {
+		t.Fatalf("expected invalid domain error for form, got %v, %v", vm, err)
+	}
+	vm, err = server.postNewOrgProperty(httptest.NewRecorder(), request(common.PropertyEndpoint, unicodeDomain+"."))
 	if err != nil || vm.View != createPropertyTemplate || vm.Model.(*propertyWizardRenderContext).ErrorMessage != common.StatusPropertyDomainTakenError.String() {
 		t.Fatalf("expected duplicate domain error for property, got %v, %v", vm, err)
 	}
-	vm, err = server.postNewOrgForm(httptest.NewRecorder(), request(common.FormEndpoint))
+	vm, err = server.postNewOrgForm(httptest.NewRecorder(), request(common.FormEndpoint, unicodeDomain))
 	if err != nil || vm.View != formWizardNewTemplate || vm.Model.(*formWizardRenderContext).ErrorMessage != common.StatusPropertyDomainTakenError.String() {
 		t.Fatalf("expected duplicate domain error for form, got %v, %v", vm, err)
 	}
@@ -548,7 +561,7 @@ func TestTrialPropertyDomain(t *testing.T) {
 	if _, err := store.Impl().InviteUserToOrg(ctx, owner, related, user); err != nil {
 		t.Fatal(err)
 	}
-	vm, err = server.postNewOrgProperty(httptest.NewRecorder(), request(common.PropertyEndpoint))
+	vm, err = server.postNewOrgProperty(httptest.NewRecorder(), request(common.PropertyEndpoint, unicodeDomain))
 	if err != nil || vm.View != propertyWizardClientSetupTemplate {
 		t.Fatalf("expected invite to allow domain reuse, got %v, %v", vm, err)
 	}

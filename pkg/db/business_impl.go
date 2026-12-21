@@ -1962,7 +1962,7 @@ func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *db
 
 	params.OrgID = Int(org.ID)
 	params.OrgOwnerID = org.UserID
-	params.Domain = strings.ToLower(params.Domain)
+	params.Domain = PropertyDomainForStorage(params.Domain)
 	params.DomainASCII = propertyDomainOverride(ctx, params.Domain)
 
 	property, err := impl.querier.CreateProperty(ctx, params)
@@ -4537,10 +4537,10 @@ func (impl *BusinessStoreImpl) ValidatePropertyDomain(ctx context.Context, domai
 	if domain == "" {
 		return common.StatusOK
 	}
-	if utf8.RuneCountInString(domain) > maxPropertyDomainLength {
+	if utf8.RuneCountInString(strings.TrimSuffix(domain, ".")) > maxPropertyDomainLength {
 		return common.StatusPropertyDomainNameInvalidError
 	}
-	hostname, ok := canonicalPropertyDomain(ctx, strings.ToLower(domain))
+	hostname, ok := CanonicalPropertyDomain(ctx, domain)
 	if !ok {
 		return common.StatusPropertyDomainNameInvalidError
 	}
