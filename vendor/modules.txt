@@ -248,6 +248,7 @@ golang.org/x/net/http2/hpack
 golang.org/x/net/idna
 golang.org/x/net/internal/httpcommon
 golang.org/x/net/internal/httpsfv
+golang.org/x/net/publicsuffix
 golang.org/x/net/xsrftoken
 # golang.org/x/sync v0.25.0
 ## explicit; go 1.26.0

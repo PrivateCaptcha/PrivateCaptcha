@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -528,6 +529,7 @@ func TestCanonicalPropertyDomain(t *testing.T) {
 	}{
 		{domain: "", ascii: ""},
 		{domain: "Example.com", ascii: "example.com"},
+		{domain: "Example.com\u3002", ascii: "example.com"},
 		{domain: "g\u00f6\u00f6gle.com", ascii: "xn--ggle-5qaa.com"},
 		{domain: "xn--ggle-5qaa.com", ascii: "xn--ggle-5qaa.com"},
 		{domain: "bu\u0308cher.example", ascii: "xn--bcher-kva.example"},
@@ -535,6 +537,42 @@ func TestCanonicalPropertyDomain(t *testing.T) {
 	} {
 		if got := canonicalPropertyDomain(t.Context(), tc.domain); got != tc.ascii {
 			t.Errorf("canonicalPropertyDomain(%q) = %q, want %q", tc.domain, got, tc.ascii)
+		}
+	}
+}
+
+func TestServiceDomains(t *testing.T) {
+	store := NewBusinessEx(nil, nil)
+	store.ConfigureServiceDomains(t.Context(), "API.Example.co.uk.", "portal.team.github.io", "cdn.b\u00fccher.example")
+	for _, domain := range []string{"example.co.uk", "api.example.co.uk", "a.b.example.co.uk", "team.github.io", "xn--bcher-kva.example"} {
+		if !store.Impl().isServiceDomain(domain) {
+			t.Errorf("expected %q to be reserved", domain)
+		}
+	}
+	for _, domain := range []string{"", "co.uk", "otherexample.co.uk", "example.co.uk.other", "github.io", "other.github.io"} {
+		if store.Impl().isServiceDomain(domain) {
+			t.Errorf("unexpected reservation for %q", domain)
+		}
+	}
+	store.ConfigureServiceDomains(t.Context(), "example.com", "example.com", "example.com")
+	if got := store.Impl().serviceDomains; !slices.Equal(got, []string{"example.com"}) {
+		t.Errorf("unexpected service domains: %v", got)
+	}
+}
+
+func TestPropertyParentDomains(t *testing.T) {
+	for _, tc := range []struct {
+		domain string
+		want   []string
+	}{
+		{domain: ""},
+		{domain: "example.com"},
+		{domain: "tenant.github.io"},
+		{domain: "a.b.example.co.uk", want: []string{"b.example.co.uk", "example.co.uk"}},
+		{domain: "app.tenant.github.io", want: []string{"tenant.github.io"}},
+	} {
+		if got := propertyParentDomains(tc.domain); !slices.Equal(got, tc.want) {
+			t.Errorf("propertyParentDomains(%q) = %v, want %v", tc.domain, got, tc.want)
 		}
 	}
 }
@@ -846,6 +884,18 @@ func TestBusinessStoreImplFindOrg(t *testing.T) {
 }
 
 func TestBusinessStoreImplCreateNewProperty(t *testing.T) {
+	t.Run("OversizedDomain", func(t *testing.T) {
+		params := &dbgen.CreatePropertyParams{
+			Name:       "valid",
+			Domain:     strings.Repeat("a.", 128) + "example.com",
+			IsTrialing: true,
+		}
+		_, _, err := setupTestStore(t, nil).CreateNewProperty(t.Context(), params, &dbgen.Organization{ID: 1})
+		if !errors.Is(err, ErrInvalidInput) {
+			t.Fatalf("expected ErrInvalidInput, got %v", err)
+		}
+	})
+
 	t.Run("AllowsEmptyDomain", func(t *testing.T) {
 		querier := &createPropertyQuerierStub{
 			QuerierStub: &QuerierStub{},

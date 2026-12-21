@@ -21,24 +21,37 @@ FROM domains d WHERE p.id = d.id AND p.domain_ascii = '';
 
 -- name: CreateProperty :one
 WITH domain_owners AS (
-    SELECT p.org_owner_id
+    SELECT p.domain_ascii, p.org_owner_id
     FROM backend.properties p
     JOIN backend.organizations o ON o.id = p.org_id
-    WHERE p.domain_ascii = sqlc.arg(domain_ascii) AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+    JOIN backend.users owner ON owner.id = p.org_owner_id
+    JOIN backend.subscriptions s ON s.id = owner.subscription_id
+    WHERE (p.domain_ascii = sqlc.arg(domain_ascii)
+           OR (p.allow_subdomains AND p.domain_ascii = ANY(sqlc.arg(parent_domains)::text[])))
+      AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+      AND owner.deleted_at IS NULL AND owner.enabled
+      AND s.source = 'external' AND s.status = 'active'
+), related_owners AS (
+    SELECT o.user_id FROM backend.organizations o
+    JOIN backend.organization_users ou ON ou.org_id = o.id
+    JOIN backend.users creator ON creator.id = $3
+    WHERE o.deleted_at IS NULL
+      AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
 )
 INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval, domain_ascii)
 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE(sqlc.narg(challenge)::backend.challenge_type, 'blake2b'::backend.challenge_type), sqlc.arg(edge_token_validity_interval)::interval, sqlc.arg(domain_ascii)
-WHERE NOT sqlc.arg(is_trialing)::boolean OR sqlc.arg(domain_ascii) = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
-   OR EXISTS (
-       SELECT 1 FROM domain_owners d
-       WHERE d.org_owner_id = $3 OR d.org_owner_id IN (
-           SELECT o.user_id FROM backend.organizations o
-           JOIN backend.organization_users ou ON ou.org_id = o.id
-           JOIN backend.users creator ON creator.id = $3
-           WHERE o.deleted_at IS NULL
-             AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
-       )
-   )
+WHERE CASE
+    WHEN sqlc.arg(reserved_domain)::boolean THEN EXISTS (
+        SELECT 1 FROM backend.properties WHERE external_id = sqlc.arg(portal_login_id)::uuid AND org_id = $2
+    )
+    WHEN NOT sqlc.arg(is_trialing)::boolean OR sqlc.arg(domain_ascii) = '' THEN TRUE
+    ELSE NOT EXISTS (
+        -- Require a relationship for each protected domain, including matching parents.
+        SELECT 1 FROM domain_owners d
+        GROUP BY d.domain_ascii
+        HAVING BOOL_OR(d.org_owner_id = $3 OR d.org_owner_id IN (SELECT user_id FROM related_owners)) IS NOT TRUE
+    )
+END
 RETURNING *;
 
 -- name: UpdateProperty :one

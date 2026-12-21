@@ -327,6 +327,65 @@ func TestUniqueJobLockPreventsExecution(t *testing.T) {
 	}
 }
 
+func TestBackfillPropertyDomainsJob(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	paid := db_tests.CreateNewSubscriptionParams(testPlan)
+	paid.Source = dbgen.SubscriptionSourceExternal
+	paid.Status = "active"
+	owner, org, err := db_tests.CreateNewAccountForTestEx(ctx, store, t.Name(), paid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const domain = "bu\u0308cher.backfill.example"
+	const ascii = "xn--bcher-kva.backfill.example"
+	// Simulate a property created before domain_ascii was populated.
+	q := dbgen.New(store.Pool)
+	params := db_tests.CreateNewPropertyParams(owner.ID, domain)
+	params.OrgID = db.Int(org.ID)
+	params.OrgOwnerID = org.UserID
+	legacy, err := q.CreateProperty(ctx, params)
+	if err != nil {
+		t.Fatal(err)
+	}
+	property, err := store.Impl().RetrievePropertyBySitekey(ctx, db.UUIDToSiteKey(legacy.ExternalID))
+	if err != nil || !isOriginAllowed(ascii, property) {
+		t.Fatalf("legacy origin check failed: %v", err)
+	}
+	checkStored := func(want string) {
+		t.Helper()
+		p, err := q.GetPropertyByID(ctx, legacy.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Domain != domain || p.DomainASCII != want {
+			t.Fatalf("stored domains = %q, %q; want %q, %q", p.Domain, p.DomainASCII, domain, want)
+		}
+	}
+	checkStored("")
+	job := &maintenance.BackfillPropertyDomainsJob{Store: store}
+	for range 2 {
+		if err := job.RunOnce(ctx, job.NewParams()); err != nil {
+			t.Fatal(err)
+		}
+		checkStored(ascii)
+	}
+
+	user, trialOrg, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Trial", testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trial := db_tests.CreateNewPropertyParams(user.ID, ascii)
+	trial.IsTrialing = true
+	if _, _, err := store.Impl().CreateNewProperty(ctx, trial, trialOrg); !errors.Is(err, db.ErrPropertyDomainTaken) {
+		t.Fatalf("expected backfilled property to protect the domain, got %v", err)
+	}
+}
+
 func TestWarmupAPICacheJob(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")

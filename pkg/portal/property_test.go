@@ -491,7 +491,10 @@ func TestTrialPropertyDomain(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	owner, original, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Owner", testPlan)
+	paid := db_tests.CreateNewSubscriptionParams(testPlan)
+	paid.Source = dbgen.SubscriptionSourceExternal
+	paid.Status = "active"
+	owner, original, err := db_tests.CreateNewAccountForTestEx(ctx, store, t.Name()+"Owner", paid)
 	if err != nil {
 		t.Fatal(err)
 	}

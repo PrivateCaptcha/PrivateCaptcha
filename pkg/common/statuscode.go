@@ -140,7 +140,7 @@ func (sc StatusCode) String() string {
 	case StatusPropertyDomainFormatError:
 		return "Invalid format of domain name."
 	case StatusPropertyDomainTakenError:
-		return "This domain is already registered. Contact support if you own it."
+		return "This domain is unavailable. Please contact support."
 	case StatusPropertyIDEmptyError:
 		return "Property ID cannot be empty."
 	case StatusPropertyIDInvalidError:

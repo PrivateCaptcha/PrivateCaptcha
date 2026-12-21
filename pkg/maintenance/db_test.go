@@ -8,6 +8,19 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/db"
 )
 
+func TestBackfillPropertyDomainsJobFailure(t *testing.T) {
+	want := errors.New("failed to retrieve property domains")
+	store := db.NewBusinessWithQuerier(nil, &db.QuerierStub{Error: want}, nil)
+	job := &BackfillPropertyDomainsJob{Store: store}
+	if err := job.RunOnce(t.Context(), job.NewParams()); !errors.Is(err, want) {
+		t.Fatalf("expected query error, got %v", err)
+	}
+	store.UpdateConfig(true)
+	if err := job.RunOnce(t.Context(), job.NewParams()); !errors.Is(err, db.ErrMaintenance) {
+		t.Fatalf("expected maintenance mode error, got %v", err)
+	}
+}
+
 type cleanupDBQuerier struct {
 	*db.QuerierStub
 	cacheErr    error

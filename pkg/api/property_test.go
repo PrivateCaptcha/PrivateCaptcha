@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1145,7 +1146,10 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 	}
 
 	ctx := t.Context()
-	owner, original, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Owner", testPlan)
+	paid := db_tests.CreateNewSubscriptionParams(testPlan)
+	paid.Source = dbgen.SubscriptionSourceExternal
+	paid.Status = "active"
+	owner, original, err := db_tests.CreateNewAccountForTestEx(ctx, store, t.Name()+"Owner", paid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1154,16 +1158,19 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 	const domain = "api-trial.example.com"
-	seed := func(domain string) *dbgen.Property {
+	seed := func(domain string, allowSubdomains bool) *dbgen.Property {
 		t.Helper()
-		p, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(owner.ID, domain), original)
+		params := db_tests.CreateNewPropertyParams(owner.ID, domain)
+		params.AllowSubdomains = allowSubdomains
+		p, _, err := store.Impl().CreateNewProperty(ctx, params, original)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return p
 	}
-	seed(domain)
-	seed("b\u00fccher.example")
+	seed(domain, false)
+	seed("b\u00fccher.example", true)
+	seed("app."+domain, true)
 
 	results, err := server.doCreateProperties(ctx, slog.Default(), user, &asyncTaskCreateProperties{
 		OrgID: org.ID,
@@ -1198,35 +1205,131 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 		t.Fatalf("expected only the subdomain to be created, count=%d, err=%v", count, err)
 	}
 
-	check := func(name, domain string, trial bool) {
+	check := func(name, domain string, trial bool, want common.StatusCode) {
 		t.Helper()
 		input := &apiCreatePropertyInput{
 			apiPropertySettings: apiPropertySettings{Name: name},
 			Domain:              domain,
 		}
-		if code := server.doCreateProperty(ctx, slog.Default(), input, user, org, false, trial); code != common.StatusOK {
-			t.Fatalf("%s: %v", name, code)
+		if code := server.doCreateProperty(ctx, slog.Default(), input, user, org, false, trial); code != want {
+			t.Fatalf("%s: got %v, want %v", name, code, want)
 		}
 	}
-	check("Nontrial", domain, false)
-	check("Same owner", domain, true)
-	property := seed("deleted." + domain)
+	check("Protected parent", "dev.app."+domain, true, common.StatusPropertyDomainTakenError)
+	check("Protected IDN", "one.two.xn--bcher-kva.example", true, common.StatusPropertyDomainTakenError)
+	check("Nontrial", domain, false, common.StatusOK)
+	check("Trial copy cannot grant access", domain, true, common.StatusPropertyDomainTakenError)
+	check("Reserved root", "reserved.example", false, common.StatusPropertyDomainTakenError)
+	check("Reserved subdomain", "other.assets.example", true, common.StatusPropertyDomainTakenError)
+	property := seed("deleted."+domain, false)
 	if _, err := store.Impl().SoftDeleteProperty(ctx, property, original, owner); err != nil {
 		t.Fatal(err)
 	}
-	check("Deleted", property.Domain, true)
+	check("Deleted", property.Domain, true, common.StatusOK)
+	params := db_tests.CreateNewPropertyParams(owner.ID, domain)
+	params.IsTrialing = true
+	if _, _, err := store.Impl().CreateNewProperty(ctx, params, original); err != nil {
+		t.Fatalf("same owner: %v", err)
+	}
 	invite, _, err := store.Impl().InviteEmailToOrg(ctx, owner, original, strings.ToUpper(user.Email))
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("Email invitation", seed("email."+domain).Domain, true)
+	check("Email invitation", "dev.app."+domain, true, common.StatusOK)
 	if _, err := store.Impl().LinkOrgInviteToUser(ctx, invite.ID, user); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := store.Impl().JoinOrg(ctx, original.ID, user); err != nil {
 		t.Fatal(err)
 	}
-	check("Joined", seed("member."+domain).Domain, true)
+	check("Joined", seed("member."+domain, false).Domain, true, common.StatusOK)
+
+	otherPlan := db_tests.CreateNewSubscriptionParams(testPlan)
+	otherPlan.Source = dbgen.SubscriptionSourceExternal
+	otherPlan.Status = "active"
+	other, otherOrg, err := db_tests.CreateNewAccountForTestEx(ctx, store, t.Name()+"Other", otherPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact := db_tests.CreateNewPropertyParams(other.ID, "other.app."+domain)
+	if _, _, err := store.Impl().CreateNewProperty(ctx, exact, otherOrg); err != nil {
+		t.Fatal(err)
+	}
+	check("Unrelated exact owner", exact.Domain, true, common.StatusPropertyDomainTakenError)
+}
+
+func TestUnprotectedPropertyDomains(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"internal", "trialing", "canceled"} {
+		sub := db_tests.CreateNewSubscriptionParams(testPlan)
+		if status != "internal" {
+			sub.Source = dbgen.SubscriptionSourceExternal
+			sub.Status = status
+		}
+		owner, original, err := db_tests.CreateNewAccountForTestEx(ctx, store, t.Name()+status, sub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		domain := status + ".unprotected.example"
+		seed := db_tests.CreateNewPropertyParams(owner.ID, domain)
+		seed.AllowSubdomains = true
+		if _, _, err := store.Impl().CreateNewProperty(ctx, seed, original); err != nil {
+			t.Fatal(err)
+		}
+		for _, host := range []string{domain, "app." + domain} {
+			params := db_tests.CreateNewPropertyParams(user.ID, host)
+			params.IsTrialing = true
+			if _, _, err := store.Impl().CreateNewProperty(ctx, params, org); err != nil {
+				t.Errorf("unexpected restriction on %s: %v", host, err)
+			}
+		}
+	}
+}
+
+func TestReservedPropertyDomains(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	login, err := store.Impl().RetrievePropertyBySitekey(ctx, db.PortalLoginSitekey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := store.Impl().RetrieveUser(ctx, login.OrgOwnerID.Int32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	internal, _, err := store.Impl().RetrieveUserOrganization(ctx, admin, login.OrgID.Int32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := store.Impl().CreateNewOrganization(ctx, t.Name(), admin.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	create := func(org *dbgen.Organization) error {
+		_, err := store.WithTx(ctx, func(impl *db.BusinessStoreImpl) ([]*common.AuditLogEvent, error) {
+			params := db_tests.CreateNewPropertyParams(admin.ID, "new.reserved.example")
+			_, _, err := impl.CreateNewProperty(ctx, params, org)
+			return nil, err
+		})
+		return err
+	}
+	if err := create(other); !errors.Is(err, db.ErrPropertyDomainTaken) {
+		t.Fatalf("expected a reserved domain error outside the portal organization, got %v", err)
+	}
+	if err := create(internal); err != nil {
+		t.Fatalf("portal organization: %v", err)
+	}
 }
 
 func TestApiPostPropertiesEmptyDomain(t *testing.T) {

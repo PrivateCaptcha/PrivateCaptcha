@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
@@ -19,7 +20,6 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/session"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"golang.org/x/net/idna"
 )
 
 const (
@@ -34,6 +34,7 @@ const (
 	MaxOrgSearchPageSize     = 50
 	orgFormsCacheKeyStr      = "0"
 	maxPropertyNameLength    = 255
+	maxPropertyDomainLength  = 255
 	formPropertyNameSuffix   = " (form)"
 	MaxFormURLLength         = 1024
 	organizationStatsCacheID = "settings"
@@ -262,8 +263,9 @@ func (c *TxCache) Commit(ctx context.Context) {
 }
 
 type BusinessStoreImpl struct {
-	querier dbgen.Querier
-	cache   common.Cache[CacheKey, any]
+	querier        dbgen.Querier
+	cache          common.Cache[CacheKey, any]
+	serviceDomains []string
 }
 
 func storedSession(
@@ -1255,7 +1257,14 @@ func (impl *BusinessStoreImpl) RetrievePropertyBySitekey(ctx context.Context, si
 	}
 
 	if impl.querier != nil {
-		reader.QueryFunc = impl.querier.GetPropertyByExternalID
+		reader.QueryFunc = func(ctx context.Context, externalID pgtype.UUID) (*dbgen.Property, error) {
+			property, err := impl.querier.GetPropertyByExternalID(ctx, externalID)
+			if err != nil {
+				return nil, err
+			}
+			normalizePropertyDomain(ctx, property)
+			return property, nil
+		}
 		reader.QueryKeyFunc = queryKeySitekeyUUID
 	}
 
@@ -1300,6 +1309,7 @@ func (impl *BusinessStoreImpl) RetrievePropertiesBySitekey(ctx context.Context, 
 	}
 
 	for _, item := range items {
+		normalizePropertyDomain(ctx, item)
 		sitekey := UUIDToSiteKey(item.ExternalID)
 		cacheKey := PropertyBySitekeyCacheKey(sitekey)
 		_ = impl.cache.SetEx(ctx, cacheKey, item, propertyTTL, defaultCacheRefresh)
@@ -1330,6 +1340,7 @@ func (impl *BusinessStoreImpl) RetrievePropertiesByID(ctx context.Context, batch
 	}
 
 	for _, item := range items {
+		normalizePropertyDomain(ctx, item)
 		sitekey := UUIDToSiteKey(item.ExternalID)
 		cacheKey := PropertyBySitekeyCacheKey(sitekey)
 		_ = impl.cache.SetEx(ctx, cacheKey, item, propertyTTL, defaultCacheRefresh)
@@ -1718,24 +1729,12 @@ func (impl *BusinessStoreImpl) retrieveOrganizationWithAccess(ctx context.Contex
 	return org, orgAndAccess.Level, nil
 }
 
-func canonicalPropertyDomain(ctx context.Context, domain string) string {
-	if domain == "" {
-		return ""
-	}
-	ascii, err := idna.Lookup.ToASCII(domain)
-	if err != nil || ascii == "" {
-		slog.WarnContext(ctx, "Failed to normalize property domain", "domain", domain, common.ErrAttr(err))
-		// Preserve the origin check's fallback for invalid legacy domains.
-		return domain
-	}
-	return ascii
-}
-
 func (impl *BusinessStoreImpl) cacheProperty(ctx context.Context, property *dbgen.Property) {
 	if property == nil {
 		return
 	}
 
+	normalizePropertyDomain(ctx, property)
 	key := PropertyByIDCacheKey(property.ID)
 	_ = impl.cache.Set(ctx, key, property)
 	sitekey := UUIDToSiteKey(property.ExternalID)
@@ -1953,7 +1952,7 @@ func (impl *BusinessStoreImpl) FindOrg(ctx context.Context, name string, user *d
 }
 
 func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *dbgen.CreatePropertyParams, org *dbgen.Organization) (*dbgen.Property, *common.AuditLogEvent, error) {
-	if (params == nil) || (len(params.Name) == 0) {
+	if params == nil || params.Name == "" || utf8.RuneCountInString(params.Domain) > maxPropertyDomainLength {
 		return nil, nil, ErrInvalidInput
 	}
 
@@ -1965,6 +1964,11 @@ func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *db
 	params.OrgOwnerID = org.UserID
 	params.Domain = strings.ToLower(params.Domain)
 	params.DomainASCII = canonicalPropertyDomain(ctx, params.Domain)
+	params.ReservedDomain = impl.isServiceDomain(params.DomainASCII)
+	params.PortalLoginID = UUIDFromSiteKey(PortalLoginSitekey)
+	if params.IsTrialing {
+		params.ParentDomains = propertyParentDomains(params.DomainASCII)
+	}
 
 	property, err := impl.querier.CreateProperty(ctx, params)
 	if err != nil {

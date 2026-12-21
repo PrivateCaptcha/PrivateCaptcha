@@ -32,24 +32,37 @@ func (q *Queries) BackfillPropertyDomains(ctx context.Context, arg *BackfillProp
 
 const createProperty = `-- name: CreateProperty :one
 WITH domain_owners AS (
-    SELECT p.org_owner_id
+    SELECT p.domain_ascii, p.org_owner_id
     FROM backend.properties p
     JOIN backend.organizations o ON o.id = p.org_id
-    WHERE p.domain_ascii = $14 AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+    JOIN backend.users owner ON owner.id = p.org_owner_id
+    JOIN backend.subscriptions s ON s.id = owner.subscription_id
+    WHERE (p.domain_ascii = $14
+           OR (p.allow_subdomains AND p.domain_ascii = ANY($18::text[])))
+      AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+      AND owner.deleted_at IS NULL AND owner.enabled
+      AND s.source = 'external' AND s.status = 'active'
+), related_owners AS (
+    SELECT o.user_id FROM backend.organizations o
+    JOIN backend.organization_users ou ON ou.org_id = o.id
+    JOIN backend.users creator ON creator.id = $3
+    WHERE o.deleted_at IS NULL
+      AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
 )
 INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval, domain_ascii)
 SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::backend.challenge_type, 'blake2b'::backend.challenge_type), $13::interval, $14
-WHERE NOT $15::boolean OR $14 = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
-   OR EXISTS (
-       SELECT 1 FROM domain_owners d
-       WHERE d.org_owner_id = $3 OR d.org_owner_id IN (
-           SELECT o.user_id FROM backend.organizations o
-           JOIN backend.organization_users ou ON ou.org_id = o.id
-           JOIN backend.users creator ON creator.id = $3
-           WHERE o.deleted_at IS NULL
-             AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
-       )
-   )
+WHERE CASE
+    WHEN $15::boolean THEN EXISTS (
+        SELECT 1 FROM backend.properties WHERE external_id = $16::uuid AND org_id = $2
+    )
+    WHEN NOT $17::boolean OR $14 = '' THEN TRUE
+    ELSE NOT EXISTS (
+        -- Require a relationship for each protected domain, including matching parents.
+        SELECT 1 FROM domain_owners d
+        GROUP BY d.domain_ascii
+        HAVING BOOL_OR(d.org_owner_id = $3 OR d.org_owner_id IN (SELECT user_id FROM related_owners)) IS NOT TRUE
+    )
+END
 RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 `
 
@@ -66,8 +79,11 @@ type CreatePropertyParams struct {
 	Challenge                 NullChallengeType `db:"challenge" json:"challenge"`
 	EdgeTokenValidityInterval time.Duration     `db:"edge_token_validity_interval" json:"edge_token_validity_interval"`
 	DomainASCII               string            `db:"domain_ascii" json:"domain_ascii"`
+	PortalLoginID             pgtype.UUID       `db:"portal_login_id" json:"portal_login_id"`
+	ParentDomains             []string          `db:"parent_domains" json:"parent_domains"`
 	AllowSubdomains           bool              `db:"allow_subdomains" json:"allow_subdomains"`
 	AllowLocalhost            bool              `db:"allow_localhost" json:"allow_localhost"`
+	ReservedDomain            bool              `db:"reserved_domain" json:"reserved_domain"`
 	IsTrialing                bool              `db:"is_trialing" json:"is_trialing"`
 }
 
@@ -87,7 +103,10 @@ func (q *Queries) CreateProperty(ctx context.Context, arg *CreatePropertyParams)
 		arg.Challenge,
 		arg.EdgeTokenValidityInterval,
 		arg.DomainASCII,
+		arg.ReservedDomain,
+		arg.PortalLoginID,
 		arg.IsTrialing,
+		arg.ParentDomains,
 	)
 	var i Property
 	err := row.Scan(

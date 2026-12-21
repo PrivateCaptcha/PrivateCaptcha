@@ -90,6 +90,7 @@ func TestMain(m *testing.M) {
 	}
 
 	store = db.NewBusinessEx(pool, cache)
+	store.ConfigureServiceDomains(context.Background(), "api.reserved.example", "portal.reserved.example", "cdn.assets.example")
 
 	metrics := monitoring.NewStub()
 
