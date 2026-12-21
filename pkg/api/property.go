@@ -512,7 +512,14 @@ func (s *Server) doCreateProperties(ctx context.Context, tlog *slog.Logger, user
 	return results, nil
 }
 
-func (s *Server) doCreateProperty(ctx context.Context, tlog *slog.Logger, property *apiCreatePropertyInput, user *dbgen.User, org *dbgen.Organization, canUseEmptyDomain, isTrialing bool) common.StatusCode {
+func (s *Server) doCreateProperty(
+	ctx context.Context,
+	tlog *slog.Logger,
+	property *apiCreatePropertyInput,
+	user *dbgen.User,
+	org *dbgen.Organization,
+	canUseEmptyDomain, isTrialing bool,
+) common.StatusCode {
 	// this should have been filtered out when we validated user request
 	// but we repeat this here because we save to DB _exact_ user request
 	domain := ""

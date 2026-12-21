@@ -7,16 +7,28 @@ SELECT * from backend.properties WHERE id = ANY($1::INT[]);
 -- name: GetPropertyByExternalID :one
 SELECT * from backend.properties WHERE external_id = $1;
 
+-- name: GetPropertyDomainsToNormalize :many
+SELECT id, domain FROM backend.properties
+WHERE id > $1 AND domain <> '' AND domain_ascii = ''
+ORDER BY id LIMIT 1000;
+
+-- name: BackfillPropertyDomains :exec
+WITH domains AS (
+    SELECT UNNEST(sqlc.arg(ids)::int[]) AS id, UNNEST(sqlc.arg(domains)::text[]) AS domain_ascii
+)
+UPDATE backend.properties p SET domain_ascii = d.domain_ascii
+FROM domains d WHERE p.id = d.id AND p.domain_ascii = '';
+
 -- name: CreateProperty :one
 WITH domain_owners AS (
     SELECT p.org_owner_id
     FROM backend.properties p
     JOIN backend.organizations o ON o.id = p.org_id
-    WHERE p.domain = $5 AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+    WHERE p.domain_ascii = sqlc.arg(domain_ascii) AND p.deleted_at IS NULL AND o.deleted_at IS NULL
 )
-INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval)
-SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE(sqlc.narg(challenge)::backend.challenge_type, 'blake2b'::backend.challenge_type), sqlc.arg(edge_token_validity_interval)::interval
-WHERE NOT sqlc.arg(is_trialing)::boolean OR $5 = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
+INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval, domain_ascii)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE(sqlc.narg(challenge)::backend.challenge_type, 'blake2b'::backend.challenge_type), sqlc.arg(edge_token_validity_interval)::interval, sqlc.arg(domain_ascii)
+WHERE NOT sqlc.arg(is_trialing)::boolean OR sqlc.arg(domain_ascii) = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
    OR EXISTS (
        SELECT 1 FROM domain_owners d
        WHERE d.org_owner_id = $3 OR d.org_owner_id IN (

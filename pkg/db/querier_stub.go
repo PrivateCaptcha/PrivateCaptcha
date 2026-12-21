@@ -13,6 +13,14 @@ type QuerierStub struct {
 
 var _ dbgen.Querier = (*QuerierStub)(nil)
 
+func (s *QuerierStub) GetPropertyDomainsToNormalize(ctx context.Context, id int32) ([]*dbgen.GetPropertyDomainsToNormalizeRow, error) {
+	return nil, s.Error
+}
+
+func (s *QuerierStub) BackfillPropertyDomains(ctx context.Context, arg *dbgen.BackfillPropertyDomainsParams) error {
+	return s.Error
+}
+
 func (s *QuerierStub) GetEdgeSettingsBySitekey(ctx context.Context, externalID pgtype.UUID) (*dbgen.GetEdgeSettingsBySitekeyRow, error) {
 	return nil, s.Error
 }

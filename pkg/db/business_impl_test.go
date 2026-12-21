@@ -521,7 +521,7 @@ func TestBusinessStoreImplSoftDeleteUser(t *testing.T) {
 	})
 }
 
-func TestNormalizePropertyDomain(t *testing.T) {
+func TestCanonicalPropertyDomain(t *testing.T) {
 	for _, tc := range []struct {
 		domain string
 		ascii  string
@@ -530,14 +530,11 @@ func TestNormalizePropertyDomain(t *testing.T) {
 		{domain: "Example.com", ascii: "example.com"},
 		{domain: "g\u00f6\u00f6gle.com", ascii: "xn--ggle-5qaa.com"},
 		{domain: "xn--ggle-5qaa.com", ascii: "xn--ggle-5qaa.com"},
-		{domain: "invalid\xff.com", ascii: ""},
+		{domain: "bu\u0308cher.example", ascii: "xn--bcher-kva.example"},
+		{domain: "invalid\xff.com", ascii: "invalid\xff.com"},
 	} {
-		property := &dbgen.Property{
-			Domain: tc.domain,
-		}
-		normalizePropertyDomain(t.Context(), property)
-		if property.Domain != tc.domain || property.DomainASCII != tc.ascii {
-			t.Errorf("Unexpected property domains: raw=%q ASCII=%q, want raw=%q ASCII=%q", property.Domain, property.DomainASCII, tc.domain, tc.ascii)
+		if got := canonicalPropertyDomain(t.Context(), tc.domain); got != tc.ascii {
+			t.Errorf("canonicalPropertyDomain(%q) = %q, want %q", tc.domain, got, tc.ascii)
 		}
 	}
 }

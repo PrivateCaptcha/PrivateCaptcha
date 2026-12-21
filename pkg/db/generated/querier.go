@@ -12,6 +12,7 @@ import (
 
 type Querier interface {
 	AdvanceEmailChangeChallenge(ctx context.Context, arg *AdvanceEmailChangeChallengeParams) (*AdvanceEmailChangeChallengeRow, error)
+	BackfillPropertyDomains(ctx context.Context, arg *BackfillPropertyDomainsParams) error
 	// Atomically claim a pending task for execution. Increments processing_attempts
 	// as the claim token. Returns 0 rows if the task is already completed
 	// (processed_at IS NOT NULL) or has exhausted its attempts, so concurrent
@@ -97,6 +98,7 @@ type Querier interface {
 	GetPropertyAuditLogs(ctx context.Context, arg *GetPropertyAuditLogsParams) ([]*GetPropertyAuditLogsRow, error)
 	GetPropertyByExternalID(ctx context.Context, externalID pgtype.UUID) (*Property, error)
 	GetPropertyByID(ctx context.Context, id int32) (*Property, error)
+	GetPropertyDomainsToNormalize(ctx context.Context, id int32) ([]*GetPropertyDomainsToNormalizeRow, error)
 	GetSoftDeletedForms(ctx context.Context, arg *GetSoftDeletedFormsParams) ([]*GetSoftDeletedFormsRow, error)
 	GetSoftDeletedOrganizations(ctx context.Context, arg *GetSoftDeletedOrganizationsParams) ([]*GetSoftDeletedOrganizationsRow, error)
 	GetSoftDeletedProperties(ctx context.Context, arg *GetSoftDeletedPropertiesParams) ([]*GetSoftDeletedPropertiesRow, error)

@@ -12,16 +12,34 @@ import (
 	"time"
 )
 
+const backfillPropertyDomains = `-- name: BackfillPropertyDomains :exec
+WITH domains AS (
+    SELECT UNNEST($1::int[]) AS id, UNNEST($2::text[]) AS domain_ascii
+)
+UPDATE backend.properties p SET domain_ascii = d.domain_ascii
+FROM domains d WHERE p.id = d.id AND p.domain_ascii = ''
+`
+
+type BackfillPropertyDomainsParams struct {
+	Ids     []int32  `db:"ids" json:"ids"`
+	Domains []string `db:"domains" json:"domains"`
+}
+
+func (q *Queries) BackfillPropertyDomains(ctx context.Context, arg *BackfillPropertyDomainsParams) error {
+	_, err := q.db.Exec(ctx, backfillPropertyDomains, arg.Ids, arg.Domains)
+	return err
+}
+
 const createProperty = `-- name: CreateProperty :one
 WITH domain_owners AS (
     SELECT p.org_owner_id
     FROM backend.properties p
     JOIN backend.organizations o ON o.id = p.org_id
-    WHERE p.domain = $5 AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+    WHERE p.domain_ascii = $14 AND p.deleted_at IS NULL AND o.deleted_at IS NULL
 )
-INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval)
-SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::backend.challenge_type, 'blake2b'::backend.challenge_type), $13::interval
-WHERE NOT $14::boolean OR $5 = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
+INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval, domain_ascii)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::backend.challenge_type, 'blake2b'::backend.challenge_type), $13::interval, $14
+WHERE NOT $15::boolean OR $14 = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
    OR EXISTS (
        SELECT 1 FROM domain_owners d
        WHERE d.org_owner_id = $3 OR d.org_owner_id IN (
@@ -32,7 +50,7 @@ WHERE NOT $14::boolean OR $5 = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
              AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
        )
    )
-RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 `
 
 type CreatePropertyParams struct {
@@ -47,6 +65,7 @@ type CreatePropertyParams struct {
 	MaxReplayCount            int32             `db:"max_replay_count" json:"max_replay_count"`
 	Challenge                 NullChallengeType `db:"challenge" json:"challenge"`
 	EdgeTokenValidityInterval time.Duration     `db:"edge_token_validity_interval" json:"edge_token_validity_interval"`
+	DomainASCII               string            `db:"domain_ascii" json:"domain_ascii"`
 	AllowSubdomains           bool              `db:"allow_subdomains" json:"allow_subdomains"`
 	AllowLocalhost            bool              `db:"allow_localhost" json:"allow_localhost"`
 	IsTrialing                bool              `db:"is_trialing" json:"is_trialing"`
@@ -67,6 +86,7 @@ func (q *Queries) CreateProperty(ctx context.Context, arg *CreatePropertyParams)
 		arg.MaxReplayCount,
 		arg.Challenge,
 		arg.EdgeTokenValidityInterval,
+		arg.DomainASCII,
 		arg.IsTrialing,
 	)
 	var i Property
@@ -92,6 +112,7 @@ func (q *Queries) CreateProperty(ctx context.Context, arg *CreatePropertyParams)
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
@@ -109,7 +130,7 @@ func (q *Queries) DeleteProperties(ctx context.Context, dollar_1 []int32) (int64
 }
 
 const getOrgPropertiesByDateAscending = `-- name: GetOrgPropertiesByDateAscending :many
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 FROM backend.properties
 WHERE org_id = $1 AND deleted_at IS NULL AND enabled = TRUE
 ORDER BY created_at ASC, id ASC
@@ -154,6 +175,7 @@ func (q *Queries) GetOrgPropertiesByDateAscending(ctx context.Context, arg *GetO
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -166,7 +188,7 @@ func (q *Queries) GetOrgPropertiesByDateAscending(ctx context.Context, arg *GetO
 }
 
 const getOrgPropertiesByDateDescending = `-- name: GetOrgPropertiesByDateDescending :many
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 FROM backend.properties
 WHERE org_id = $1 AND deleted_at IS NULL AND enabled = TRUE
 ORDER BY created_at DESC, id DESC
@@ -211,6 +233,7 @@ func (q *Queries) GetOrgPropertiesByDateDescending(ctx context.Context, arg *Get
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -223,7 +246,7 @@ func (q *Queries) GetOrgPropertiesByDateDescending(ctx context.Context, arg *Get
 }
 
 const getOrgPropertiesByNameAscending = `-- name: GetOrgPropertiesByNameAscending :many
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 FROM backend.properties
 WHERE org_id = $1 AND deleted_at IS NULL AND enabled = TRUE
 ORDER BY name ASC, id ASC
@@ -268,6 +291,7 @@ func (q *Queries) GetOrgPropertiesByNameAscending(ctx context.Context, arg *GetO
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -280,7 +304,7 @@ func (q *Queries) GetOrgPropertiesByNameAscending(ctx context.Context, arg *GetO
 }
 
 const getOrgPropertiesByNameDescending = `-- name: GetOrgPropertiesByNameDescending :many
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 FROM backend.properties
 WHERE org_id = $1 AND deleted_at IS NULL AND enabled = TRUE
 ORDER BY name DESC, id DESC
@@ -325,6 +349,7 @@ func (q *Queries) GetOrgPropertiesByNameDescending(ctx context.Context, arg *Get
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -348,7 +373,7 @@ func (q *Queries) GetOrgPropertiesCount(ctx context.Context, orgID pgtype.Int4) 
 }
 
 const getOrgPropertyByName = `-- name: GetOrgPropertyByName :one
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval from backend.properties WHERE org_id = $1 AND name = $2 AND deleted_at IS NULL
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii from backend.properties WHERE org_id = $1 AND name = $2 AND deleted_at IS NULL
 `
 
 type GetOrgPropertyByNameParams struct {
@@ -381,12 +406,13 @@ func (q *Queries) GetOrgPropertyByName(ctx context.Context, arg *GetOrgPropertyB
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
 
 const getProperties = `-- name: GetProperties :many
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval FROM backend.properties LIMIT $1
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii FROM backend.properties LIMIT $1
 `
 
 func (q *Queries) GetProperties(ctx context.Context, limit int32) ([]*Property, error) {
@@ -420,6 +446,7 @@ func (q *Queries) GetProperties(ctx context.Context, limit int32) ([]*Property, 
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -432,7 +459,7 @@ func (q *Queries) GetProperties(ctx context.Context, limit int32) ([]*Property, 
 }
 
 const getPropertiesByExternalID = `-- name: GetPropertiesByExternalID :many
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval from backend.properties WHERE external_id = ANY($1::UUID[])
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii from backend.properties WHERE external_id = ANY($1::UUID[])
 `
 
 func (q *Queries) GetPropertiesByExternalID(ctx context.Context, dollar_1 []pgtype.UUID) ([]*Property, error) {
@@ -466,6 +493,7 @@ func (q *Queries) GetPropertiesByExternalID(ctx context.Context, dollar_1 []pgty
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -478,7 +506,7 @@ func (q *Queries) GetPropertiesByExternalID(ctx context.Context, dollar_1 []pgty
 }
 
 const getPropertiesByID = `-- name: GetPropertiesByID :many
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval from backend.properties WHERE id = ANY($1::INT[])
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii from backend.properties WHERE id = ANY($1::INT[])
 `
 
 func (q *Queries) GetPropertiesByID(ctx context.Context, dollar_1 []int32) ([]*Property, error) {
@@ -512,6 +540,7 @@ func (q *Queries) GetPropertiesByID(ctx context.Context, dollar_1 []int32) ([]*P
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -560,7 +589,7 @@ func (q *Queries) GetPropertyAccessViolations(ctx context.Context, arg *GetPrope
 }
 
 const getPropertyByExternalID = `-- name: GetPropertyByExternalID :one
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval from backend.properties WHERE external_id = $1
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii from backend.properties WHERE external_id = $1
 `
 
 func (q *Queries) GetPropertyByExternalID(ctx context.Context, externalID pgtype.UUID) (*Property, error) {
@@ -588,12 +617,13 @@ func (q *Queries) GetPropertyByExternalID(ctx context.Context, externalID pgtype
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
 
 const getPropertyByID = `-- name: GetPropertyByID :one
-SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval from backend.properties WHERE id = $1
+SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii from backend.properties WHERE id = $1
 `
 
 func (q *Queries) GetPropertyByID(ctx context.Context, id int32) (*Property, error) {
@@ -621,12 +651,44 @@ func (q *Queries) GetPropertyByID(ctx context.Context, id int32) (*Property, err
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
 
+const getPropertyDomainsToNormalize = `-- name: GetPropertyDomainsToNormalize :many
+SELECT id, domain FROM backend.properties
+WHERE id > $1 AND domain <> '' AND domain_ascii = ''
+ORDER BY id LIMIT 1000
+`
+
+type GetPropertyDomainsToNormalizeRow struct {
+	ID     int32  `db:"id" json:"id"`
+	Domain string `db:"domain" json:"domain"`
+}
+
+func (q *Queries) GetPropertyDomainsToNormalize(ctx context.Context, id int32) ([]*GetPropertyDomainsToNormalizeRow, error) {
+	rows, err := q.db.Query(ctx, getPropertyDomainsToNormalize, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []*GetPropertyDomainsToNormalizeRow
+	for rows.Next() {
+		var i GetPropertyDomainsToNormalizeRow
+		if err := rows.Scan(&i.ID, &i.Domain); err != nil {
+			return nil, err
+		}
+		items = append(items, &i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getSoftDeletedProperties = `-- name: GetSoftDeletedProperties :many
-SELECT p.id, p.name, p.external_id, p.org_id, p.creator_id, p.org_owner_id, p.domain, p.level, p.salt, p.growth, p.created_at, p.updated_at, p.deleted_at, p.validity_interval, p.allow_subdomains, p.allow_localhost, p.max_replay_count, p.enabled, p.show_notice, p.challenge, p.edge_token_validity_interval
+SELECT p.id, p.name, p.external_id, p.org_id, p.creator_id, p.org_owner_id, p.domain, p.level, p.salt, p.growth, p.created_at, p.updated_at, p.deleted_at, p.validity_interval, p.allow_subdomains, p.allow_localhost, p.max_replay_count, p.enabled, p.show_notice, p.challenge, p.edge_token_validity_interval, p.domain_ascii
 FROM backend.properties p
 JOIN backend.organizations o ON p.org_id = o.id
 JOIN backend.users u ON o.user_id = u.id
@@ -677,6 +739,7 @@ func (q *Queries) GetSoftDeletedProperties(ctx context.Context, arg *GetSoftDele
 			&i.Property.ShowNotice,
 			&i.Property.Challenge,
 			&i.Property.EdgeTokenValidityInterval,
+			&i.Property.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -703,7 +766,7 @@ const moveProperty = `-- name: MoveProperty :one
 UPDATE backend.properties p SET org_id = $2, org_owner_id = $3, updated_at = NOW()
 WHERE p.id = $1 AND (p.creator_id = $4 OR p.org_owner_id = $4)
   AND NOT EXISTS (SELECT 1 FROM backend.forms f WHERE f.property_id = p.id)
-RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 `
 
 type MovePropertyParams struct {
@@ -743,6 +806,7 @@ func (q *Queries) MoveProperty(ctx context.Context, arg *MovePropertyParams) (*P
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
@@ -750,7 +814,7 @@ func (q *Queries) MoveProperty(ctx context.Context, arg *MovePropertyParams) (*P
 const movePropertyWithForm = `-- name: MovePropertyWithForm :one
 UPDATE backend.properties p SET org_id = $2, org_owner_id = $3, updated_at = NOW()
 WHERE p.id = $1 AND (creator_id = $4 OR org_owner_id = $4)
-RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 `
 
 type MovePropertyWithFormParams struct {
@@ -790,6 +854,7 @@ func (q *Queries) MovePropertyWithForm(ctx context.Context, arg *MovePropertyWit
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
@@ -802,7 +867,7 @@ WHERE p.id = ANY($1::INT[])
   AND deleted_at IS NULL
   AND enabled = TRUE
   AND NOT EXISTS (SELECT 1 FROM backend.forms f WHERE f.property_id = p.id AND f.deleted_at IS NULL)
-RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 `
 
 type SoftDeletePropertiesParams struct {
@@ -842,6 +907,7 @@ func (q *Queries) SoftDeleteProperties(ctx context.Context, arg *SoftDeletePrope
 			&i.ShowNotice,
 			&i.Challenge,
 			&i.EdgeTokenValidityInterval,
+			&i.DomainASCII,
 		); err != nil {
 			return nil, err
 		}
@@ -857,7 +923,7 @@ const softDeleteProperty = `-- name: SoftDeleteProperty :one
 UPDATE backend.properties p SET deleted_at = NOW(), updated_at = NOW(), name = name || ' deleted_' || substr(md5(random()::text), 1, 8)
 WHERE p.id = $1
   AND NOT EXISTS (SELECT 1 FROM backend.forms f WHERE f.property_id = p.id AND f.deleted_at IS NULL)
-RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 `
 
 func (q *Queries) SoftDeleteProperty(ctx context.Context, id int32) (*Property, error) {
@@ -885,6 +951,7 @@ func (q *Queries) SoftDeleteProperty(ctx context.Context, id int32) (*Property, 
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
@@ -892,7 +959,7 @@ func (q *Queries) SoftDeleteProperty(ctx context.Context, id int32) (*Property, 
 const softDeletePropertyWithForm = `-- name: SoftDeletePropertyWithForm :one
 UPDATE backend.properties p SET deleted_at = NOW(), updated_at = NOW(), name = name || ' deleted_' || substr(md5(random()::text), 1, 8)
 WHERE p.id = $1
-RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
+RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii
 `
 
 func (q *Queries) SoftDeletePropertyWithForm(ctx context.Context, id int32) (*Property, error) {
@@ -920,6 +987,7 @@ func (q *Queries) SoftDeletePropertyWithForm(ctx context.Context, id int32) (*Pr
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 	)
 	return &i, err
 }
@@ -944,7 +1012,7 @@ func (q *Queries) TransferOrgProperties(ctx context.Context, arg *TransferOrgPro
 
 const updateProperty = `-- name: UpdateProperty :one
 WITH old AS (
-    SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval FROM backend.properties p
+    SELECT id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii FROM backend.properties p
     WHERE p.id = $1 AND (p.creator_id = $9 OR p.org_owner_id = $9) AND (p.org_id = $10 OR $10 IS NULL) AND p.enabled = TRUE AND p.deleted_at is NULL
     FOR UPDATE
 ),
@@ -964,10 +1032,10 @@ upd AS (
     WHERE p.id = (SELECT id FROM old)
       AND $20::interval BETWEEN INTERVAL '0 seconds' AND INTERVAL '24 hours'
       AND (p.domain <> '' OR $20::interval = INTERVAL '0 seconds')
-    RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval -- This ensures the final SELECT only returns data if the update actually happened
+    RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval, domain_ascii -- This ensures the final SELECT only returns data if the update actually happened
 )
 SELECT
-    upd.id, upd.name, upd.external_id, upd.org_id, upd.creator_id, upd.org_owner_id, upd.domain, upd.level, upd.salt, upd.growth, upd.created_at, upd.updated_at, upd.deleted_at, upd.validity_interval, upd.allow_subdomains, upd.allow_localhost, upd.max_replay_count, upd.enabled, upd.show_notice, upd.challenge, upd.edge_token_validity_interval,
+    upd.id, upd.name, upd.external_id, upd.org_id, upd.creator_id, upd.org_owner_id, upd.domain, upd.level, upd.salt, upd.growth, upd.created_at, upd.updated_at, upd.deleted_at, upd.validity_interval, upd.allow_subdomains, upd.allow_localhost, upd.max_replay_count, upd.enabled, upd.show_notice, upd.challenge, upd.edge_token_validity_interval, upd.domain_ascii,
     old.name AS old_name,
     old.level AS old_level,
     old.growth AS old_growth,
@@ -1022,6 +1090,7 @@ type UpdatePropertyRow struct {
 	MaxReplayCount               int32              `db:"max_replay_count" json:"max_replay_count"`
 	Challenge                    ChallengeType      `db:"challenge" json:"challenge"`
 	EdgeTokenValidityInterval    time.Duration      `db:"edge_token_validity_interval" json:"edge_token_validity_interval"`
+	DomainASCII                  string             `db:"domain_ascii" json:"domain_ascii"`
 	OldName                      string             `db:"old_name" json:"old_name"`
 	OldLevel                     pgtype.Int2        `db:"old_level" json:"old_level"`
 	OldGrowth                    DifficultyGrowth   `db:"old_growth" json:"old_growth"`
@@ -1083,6 +1152,7 @@ func (q *Queries) UpdateProperty(ctx context.Context, arg *UpdatePropertyParams)
 		&i.ShowNotice,
 		&i.Challenge,
 		&i.EdgeTokenValidityInterval,
+		&i.DomainASCII,
 		&i.OldName,
 		&i.OldLevel,
 		&i.OldGrowth,

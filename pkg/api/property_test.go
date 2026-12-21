@@ -1163,6 +1163,7 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 		return p
 	}
 	seed(domain)
+	seed("b\u00fccher.example")
 
 	results, err := server.doCreateProperties(ctx, slog.Default(), user, &asyncTaskCreateProperties{
 		OrgID: org.ID,
@@ -1170,6 +1171,10 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 			{
 				apiPropertySettings: apiPropertySettings{Name: "Duplicate"},
 				Domain:              "https://API-TRIAL.example.com./",
+			},
+			{
+				apiPropertySettings: apiPropertySettings{Name: "Punycode spelling"},
+				Domain:              "xn--bcher-kva.example",
 			},
 			{
 				apiPropertySettings: apiPropertySettings{Name: "Subdomain"},
@@ -1180,8 +1185,14 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 2 || results[0].Code != common.StatusPropertyDomainTakenError || results[1].Code != common.StatusOK {
-		t.Fatalf("unexpected batch results: %v", results)
+	want := []common.StatusCode{common.StatusPropertyDomainTakenError, common.StatusPropertyDomainTakenError, common.StatusOK}
+	if len(results) != len(want) {
+		t.Fatalf("got %d batch results, want %d", len(results), len(want))
+	}
+	for i, code := range want {
+		if results[i].Code != code {
+			t.Errorf("result %d: got %v, want %v", i, results[i].Code, code)
+		}
 	}
 	if count, err := store.Impl().RetrieveOrgPropertiesCount(ctx, org.ID); err != nil || count != 1 {
 		t.Fatalf("expected only the subdomain to be created, count=%d, err=%v", count, err)

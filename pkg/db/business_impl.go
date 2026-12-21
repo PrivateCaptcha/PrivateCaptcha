@@ -1255,14 +1255,7 @@ func (impl *BusinessStoreImpl) RetrievePropertyBySitekey(ctx context.Context, si
 	}
 
 	if impl.querier != nil {
-		reader.QueryFunc = func(ctx context.Context, externalID pgtype.UUID) (*dbgen.Property, error) {
-			property, err := impl.querier.GetPropertyByExternalID(ctx, externalID)
-			if err != nil {
-				return nil, err
-			}
-			normalizePropertyDomain(ctx, property)
-			return property, nil
-		}
+		reader.QueryFunc = impl.querier.GetPropertyByExternalID
 		reader.QueryKeyFunc = queryKeySitekeyUUID
 	}
 
@@ -1307,7 +1300,6 @@ func (impl *BusinessStoreImpl) RetrievePropertiesBySitekey(ctx context.Context, 
 	}
 
 	for _, item := range items {
-		normalizePropertyDomain(ctx, item)
 		sitekey := UUIDToSiteKey(item.ExternalID)
 		cacheKey := PropertyBySitekeyCacheKey(sitekey)
 		_ = impl.cache.SetEx(ctx, cacheKey, item, propertyTTL, defaultCacheRefresh)
@@ -1338,7 +1330,6 @@ func (impl *BusinessStoreImpl) RetrievePropertiesByID(ctx context.Context, batch
 	}
 
 	for _, item := range items {
-		normalizePropertyDomain(ctx, item)
 		sitekey := UUIDToSiteKey(item.ExternalID)
 		cacheKey := PropertyBySitekeyCacheKey(sitekey)
 		_ = impl.cache.SetEx(ctx, cacheKey, item, propertyTTL, defaultCacheRefresh)
@@ -1727,16 +1718,17 @@ func (impl *BusinessStoreImpl) retrieveOrganizationWithAccess(ctx context.Contex
 	return org, orgAndAccess.Level, nil
 }
 
-func normalizePropertyDomain(ctx context.Context, property *dbgen.Property) {
-	if property == nil || property.Domain == "" || property.DomainASCII != "" {
-		return
+func canonicalPropertyDomain(ctx context.Context, domain string) string {
+	if domain == "" {
+		return ""
 	}
-	domain, err := idna.Lookup.ToASCII(property.Domain)
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to normalize property domain", "propID", property.ID, "domain", property.Domain, common.ErrAttr(err))
-		return
+	ascii, err := idna.Lookup.ToASCII(domain)
+	if err != nil || ascii == "" {
+		slog.WarnContext(ctx, "Failed to normalize property domain", "domain", domain, common.ErrAttr(err))
+		// Preserve the origin check's fallback for invalid legacy domains.
+		return domain
 	}
-	property.DomainASCII = domain
+	return ascii
 }
 
 func (impl *BusinessStoreImpl) cacheProperty(ctx context.Context, property *dbgen.Property) {
@@ -1744,7 +1736,6 @@ func (impl *BusinessStoreImpl) cacheProperty(ctx context.Context, property *dbge
 		return
 	}
 
-	normalizePropertyDomain(ctx, property)
 	key := PropertyByIDCacheKey(property.ID)
 	_ = impl.cache.Set(ctx, key, property)
 	sitekey := UUIDToSiteKey(property.ExternalID)
@@ -1906,7 +1897,6 @@ func (impl *BusinessStoreImpl) FindOrgProperty(ctx context.Context, name string,
 		return nil, err
 	}
 
-	normalizePropertyDomain(ctx, property)
 	return property, nil
 }
 
@@ -1974,6 +1964,7 @@ func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *db
 	params.OrgID = Int(org.ID)
 	params.OrgOwnerID = org.UserID
 	params.Domain = strings.ToLower(params.Domain)
+	params.DomainASCII = canonicalPropertyDomain(ctx, params.Domain)
 
 	property, err := impl.querier.CreateProperty(ctx, params)
 	if err != nil {
@@ -2066,6 +2057,7 @@ func createPropertyFromUpdate(row *dbgen.UpdatePropertyRow) *dbgen.Property {
 		CreatorID:                 row.CreatorID,
 		OrgOwnerID:                row.OrgOwnerID,
 		Domain:                    row.Domain,
+		DomainASCII:               row.DomainASCII,
 		Level:                     row.Level,
 		Salt:                      row.Salt,
 		Growth:                    row.Growth,
@@ -2460,9 +2452,6 @@ func (impl *BusinessStoreImpl) queryOrgProperties(ctx context.Context, params *o
 	}
 	if err != nil {
 		return nil, err
-	}
-	for _, property := range properties {
-		normalizePropertyDomain(ctx, property)
 	}
 	return properties, nil
 }
@@ -3411,9 +3400,6 @@ func (impl *BusinessStoreImpl) RetrieveSoftDeletedProperties(ctx context.Context
 
 	slog.DebugContext(ctx, "Fetched soft-deleted properties", "count", len(properties), "before", before)
 
-	for _, property := range properties {
-		normalizePropertyDomain(ctx, &property.Property)
-	}
 	return properties, nil
 }
 
@@ -3673,9 +3659,6 @@ func (impl *BusinessStoreImpl) RetrieveProperties(ctx context.Context, limit int
 
 	slog.DebugContext(ctx, "Fetched properties", "count", len(properties))
 
-	for _, property := range properties {
-		normalizePropertyDomain(ctx, property)
-	}
 	return properties, nil
 }
 

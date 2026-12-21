@@ -11,6 +11,7 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/billing"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	config_pkg "github.com/PrivateCaptcha/PrivateCaptcha/pkg/config"
+	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/errgroup"
 )
@@ -51,7 +52,34 @@ func MigratePostgres(ctx context.Context, pool *pgxpool.Pool, cfg common.ConfigS
 	migrateCtx := NewPostgresMigrateContext(ctx, cfg, planService)
 	tplFS := NewTemplateFS(postgresMigrationsFS, migrateCtx)
 
-	return MigratePostgresEx(common.TraceContext(ctx, "postgres"), pool, tplFS, "migrations/postgres", migrationTable, up)
+	ctx = common.TraceContext(ctx, "postgres")
+	if err := MigratePostgresEx(ctx, pool, tplFS, "migrations/postgres", migrationTable, up); err != nil || !up {
+		return err
+	}
+	return backfillPropertyDomains(ctx, dbgen.New(pool))
+}
+
+// PostgreSQL has no built-in IDNA conversion. Resume incomplete backfills on migration retries.
+func backfillPropertyDomains(ctx context.Context, q dbgen.Querier) error {
+	var lastID int32
+	for {
+		rows, err := q.GetPropertyDomainsToNormalize(ctx, lastID)
+		if err != nil || len(rows) == 0 {
+			return err
+		}
+		params := &dbgen.BackfillPropertyDomainsParams{
+			Ids:     make([]int32, len(rows)),
+			Domains: make([]string, len(rows)),
+		}
+		for i, row := range rows {
+			params.Ids[i] = row.ID
+			params.Domains[i] = canonicalPropertyDomain(ctx, row.Domain)
+		}
+		if err := q.BackfillPropertyDomains(ctx, params); err != nil {
+			return err
+		}
+		lastID = rows[len(rows)-1].ID
+	}
 }
 
 func clickHouseUser(cfg common.ConfigStore, admin bool) string {

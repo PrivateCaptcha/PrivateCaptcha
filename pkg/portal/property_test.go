@@ -499,7 +499,7 @@ func TestTrialPropertyDomain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const domain = "portal-trial.example.com"
+	const domain = "xn--bcher-kva.portal-trial.example.com"
 	if _, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(owner.ID, domain), original); err != nil {
 		t.Fatal(err)
 	}
@@ -514,7 +514,7 @@ func TestTrialPropertyDomain(t *testing.T) {
 	request := func(endpoint string) *http.Request {
 		values := url.Values{
 			common.ParamName:        {"Trial site"},
-			common.ParamDomain:      {strings.ToUpper(domain)},
+			common.ParamDomain:      {"B\u00dcCHER.portal-trial.example.com"},
 			common.ParamIgnoreError: {"true"},
 			common.ParamURL:         {"https://hooks.example.com/submit"},
 		}
