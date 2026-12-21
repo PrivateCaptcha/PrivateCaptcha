@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -466,7 +467,7 @@ func TestPropertyAPIDoesNotExposeWidgetStartMode(t *testing.T) {
 func TestEdgeTokenSettingRequiresSigner(t *testing.T) {
 	s := &Server{IDHasher: common.NewIDHasher(config.NewStaticValue(common.IDHasherSaltKey, "test"))}
 	create := &apiCreatePropertyInput{Domain: "example.com", apiPropertySettings: apiPropertySettings{Name: "Test", EdgeTokenValiditySeconds: new(3600)}}
-	if code := s.doCreateProperty(t.Context(), slog.Default(), create, &dbgen.User{}, &dbgen.Organization{}, false); code.Success() {
+	if code := s.doCreateProperty(t.Context(), slog.Default(), create, &dbgen.User{}, &dbgen.Organization{}, false, false); code.Success() {
 		t.Fatal("create accepted edge lifetime without signing key")
 	}
 	update := &apiUpdatePropertyInput{ID: s.IDHasher.Encrypt(1), apiPropertySettings: apiPropertySettings{Name: "Test", EdgeTokenValiditySeconds: new(3600)}}
@@ -492,7 +493,7 @@ func TestDoCreatePropertyRejectsParsedEmptyDomain(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			property := &apiCreatePropertyInput{Domain: tc.domain, apiPropertySettings: apiPropertySettings{Name: "Test"}}
-			code := s.doCreateProperty(t.Context(), slog.Default(), property, &dbgen.User{}, &dbgen.Organization{}, false)
+			code := s.doCreateProperty(t.Context(), slog.Default(), property, &dbgen.User{}, &dbgen.Organization{}, false, false)
 			if code != common.StatusPropertyDomainEmptyError {
 				t.Fatalf("doCreateProperty(Domain=%q) = %s, want %s", tc.domain, code, common.StatusPropertyDomainEmptyError)
 			}
@@ -1074,7 +1075,7 @@ func TestApiPostProperties(t *testing.T) {
 			apiPropertySettings: apiPropertySettings{
 				Name: fmt.Sprintf("%s %s %d", t.Name(), "Property", i),
 			},
-			Domain: fmt.Sprintf("example%d.com", i),
+			Domain: fmt.Sprintf("batch%d.example.com", i),
 		})
 	}
 	inputs[0].Challenge = string(dbgen.ChallengeTypeArgon2ID)
@@ -1136,6 +1137,85 @@ func TestApiPostProperties(t *testing.T) {
 			t.Errorf("Property challenge = %q, want %q", properties[i].Challenge, dbgen.ChallengeTypeArgon2ID)
 		}
 	}
+}
+
+func TestApiTrialPropertyDomains(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	owner, original, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Owner", testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, org, _, err := setupAPISuite(ctx, t.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const domain = "api-trial.example.com"
+	seed := func(domain string) *dbgen.Property {
+		t.Helper()
+		p, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(owner.ID, domain), original)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	seed(domain)
+
+	results, err := server.doCreateProperties(ctx, slog.Default(), user, &asyncTaskCreateProperties{
+		OrgID: org.ID,
+		Properties: []*apiCreatePropertyInput{
+			{
+				apiPropertySettings: apiPropertySettings{Name: "Duplicate"},
+				Domain:              "https://API-TRIAL.example.com./",
+			},
+			{
+				apiPropertySettings: apiPropertySettings{Name: "Subdomain"},
+				Domain:              "sub." + domain,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || results[0].Code != common.StatusPropertyDomainTakenError || results[1].Code != common.StatusOK {
+		t.Fatalf("unexpected batch results: %v", results)
+	}
+	if count, err := store.Impl().RetrieveOrgPropertiesCount(ctx, org.ID); err != nil || count != 1 {
+		t.Fatalf("expected only the subdomain to be created, count=%d, err=%v", count, err)
+	}
+
+	check := func(name, domain string, trial bool) {
+		t.Helper()
+		input := &apiCreatePropertyInput{
+			apiPropertySettings: apiPropertySettings{Name: name},
+			Domain:              domain,
+		}
+		if code := server.doCreateProperty(ctx, slog.Default(), input, user, org, false, trial); code != common.StatusOK {
+			t.Fatalf("%s: %v", name, code)
+		}
+	}
+	check("Nontrial", domain, false)
+	check("Same owner", domain, true)
+	property := seed("deleted." + domain)
+	if _, err := store.Impl().SoftDeleteProperty(ctx, property, original, owner); err != nil {
+		t.Fatal(err)
+	}
+	check("Deleted", property.Domain, true)
+	invite, _, err := store.Impl().InviteEmailToOrg(ctx, owner, original, strings.ToUpper(user.Email))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("Email invitation", seed("email."+domain).Domain, true)
+	if _, err := store.Impl().LinkOrgInviteToUser(ctx, invite.ID, user); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().JoinOrg(ctx, original.ID, user); err != nil {
+		t.Fatal(err)
+	}
+	check("Joined", seed("member."+domain).Domain, true)
 }
 
 func TestApiPostPropertiesEmptyDomain(t *testing.T) {
@@ -3000,7 +3080,7 @@ func createPropertyInputs(prefix string, count int) []*apiCreatePropertyInput {
 			apiPropertySettings: apiPropertySettings{
 				Name: fmt.Sprintf("%s Property %d", prefix, i),
 			},
-			Domain: fmt.Sprintf("example%d.com", i),
+			Domain: fmt.Sprintf("%s-%d.example.com", strings.ToLower(prefix), i),
 		})
 	}
 	return inputs
@@ -3772,10 +3852,10 @@ func TestApiPostPropertiesNormalizesDomainCase(t *testing.T) {
 		input string
 		want  string
 	}{
-		{"MixedCase", "Example.com", "example.com"},
-		{"AllCaps", "Example.COM", "example.com"},
-		{"MixedCaseSubdomain", "sub.Example.com", "sub.example.com"},
-		{"SchemeMixedCase", "https://Example.com", "example.com"},
+		{"MixedCase", "ApiCase.example.com", "apicase.example.com"},
+		{"AllCaps", "APICASE.EXAMPLE.COM", "apicase.example.com"},
+		{"MixedCaseSubdomain", "sub.ApiCase.example.com", "sub.apicase.example.com"},
+		{"SchemeMixedCase", "https://ApiCase.example.com", "apicase.example.com"},
 	}
 
 	inputs := make([]*apiCreatePropertyInput, 0, len(cases))

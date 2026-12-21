@@ -404,10 +404,10 @@ func validateDomainBasics(ctx context.Context, domain string) (common.StatusCode
 	return common.StatusOK, true
 }
 
-func (s *Server) validatePropertiesLimit(ctx context.Context, org *dbgen.Organization, sessUser *dbgen.User) string {
+func (s *Server) validatePropertiesLimit(ctx context.Context, org *dbgen.Organization, sessUser *dbgen.User) (isTrialing bool, message string) {
 	owner, subscr, err := s.Store.Impl().RetrieveOrgOwnerWithSubscription(ctx, org, sessUser, false /*skip cache*/)
 	if err != nil {
-		return ""
+		return false, "Failed to check subscription. Please try again later."
 	}
 
 	isOrgOwner := org.UserID.Int32 == sessUser.ID
@@ -416,12 +416,12 @@ func (s *Server) validatePropertiesLimit(ctx context.Context, org *dbgen.Organiz
 	if err != nil {
 		if err == db.ErrNoActiveSubscription {
 			if isOrgOwner {
-				return activeSubscriptionForPropertyError
+				return false, activeSubscriptionForPropertyError
 			}
 
-			return "Organization owner needs an active subscription to create new properties."
+			return false, "Organization owner needs an active subscription to create new properties."
 		}
-		return ""
+		return false, "Failed to check subscription. Please try again later."
 	}
 
 	if !ok {
@@ -429,13 +429,13 @@ func (s *Server) validatePropertiesLimit(ctx context.Context, org *dbgen.Organiz
 			"orgOwner", isOrgOwner, "internal", db.IsInternalSubscription(subscr.Source))
 
 		if isOrgOwner {
-			return common.StatusSubscriptionPropertyLimitError.String()
+			return false, common.StatusSubscriptionPropertyLimitError.String()
 		}
 
-		return "Properties limit reached for this organization's owner, contact them to upgrade."
+		return false, "Properties limit reached for this organization's owner, contact them to upgrade."
 	}
 
-	return ""
+	return s.PlanService.IsSubscriptionTrialing(subscr.Status), ""
 }
 
 func (s *Server) echoPuzzle(w http.ResponseWriter, r *http.Request) {
@@ -520,9 +520,9 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 		renderCtx.DomainError = domainStatus.String()
 		return &ViewModel{Model: renderCtx, View: createPropertyTemplate, IsNew: false}, nil
 	}
-	domain = strings.ToLower(domain)
 
-	if limitError := s.validatePropertiesLimit(ctx, org, user); len(limitError) > 0 {
+	isTrialing, limitError := s.validatePropertiesLimit(ctx, org, user)
+	if len(limitError) > 0 {
 		renderCtx.ErrorMessage = limitError
 		return &ViewModel{Model: renderCtx, View: createPropertyTemplate, IsNew: false}, nil
 	}
@@ -533,7 +533,12 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 	onboardingEligible := firstSession && (renderCtx.FromOnboarding || !s.isEnterprise()) && org.UserID == db.Int(user.ID) &&
 		s.Store.Impl().GetCachedOnboardingAPIKeyEligibility(ctx, user.ID, org.ID, 0)
 	params := db.NewDefaultPropertyParams(renderCtx.Name, domain, user.ID)
+	params.IsTrialing = isTrialing
 	property, auditEvent, err := s.Store.Impl().CreateNewProperty(ctx, params, org)
+	if errors.Is(err, db.ErrPropertyDomainTaken) {
+		renderCtx.ErrorMessage = common.StatusPropertyDomainTakenError.String()
+		return &ViewModel{Model: renderCtx, View: createPropertyTemplate, IsNew: false}, nil
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to create the property", common.ErrAttr(err))
 		renderCtx.ErrorMessage = "Failed to create the property. Please try again later."

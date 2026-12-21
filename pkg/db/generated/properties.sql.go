@@ -13,8 +13,25 @@ import (
 )
 
 const createProperty = `-- name: CreateProperty :one
+WITH domain_owners AS (
+    SELECT p.org_owner_id
+    FROM backend.properties p
+    JOIN backend.organizations o ON o.id = p.org_id
+    WHERE p.domain = $5 AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+)
 INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::backend.challenge_type, 'blake2b'::backend.challenge_type), $13::interval)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::backend.challenge_type, 'blake2b'::backend.challenge_type), $13::interval
+WHERE NOT $14::boolean OR $5 = '' OR NOT EXISTS (SELECT 1 FROM domain_owners)
+   OR EXISTS (
+       SELECT 1 FROM domain_owners d
+       WHERE d.org_owner_id = $3 OR d.org_owner_id IN (
+           SELECT o.user_id FROM backend.organizations o
+           JOIN backend.organization_users ou ON ou.org_id = o.id
+           JOIN backend.users creator ON creator.id = $3
+           WHERE o.deleted_at IS NULL
+             AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
+       )
+   )
 RETURNING id, name, external_id, org_id, creator_id, org_owner_id, domain, level, salt, growth, created_at, updated_at, deleted_at, validity_interval, allow_subdomains, allow_localhost, max_replay_count, enabled, show_notice, challenge, edge_token_validity_interval
 `
 
@@ -32,6 +49,7 @@ type CreatePropertyParams struct {
 	EdgeTokenValidityInterval time.Duration     `db:"edge_token_validity_interval" json:"edge_token_validity_interval"`
 	AllowSubdomains           bool              `db:"allow_subdomains" json:"allow_subdomains"`
 	AllowLocalhost            bool              `db:"allow_localhost" json:"allow_localhost"`
+	IsTrialing                bool              `db:"is_trialing" json:"is_trialing"`
 }
 
 func (q *Queries) CreateProperty(ctx context.Context, arg *CreatePropertyParams) (*Property, error) {
@@ -49,6 +67,7 @@ func (q *Queries) CreateProperty(ctx context.Context, arg *CreatePropertyParams)
 		arg.MaxReplayCount,
 		arg.Challenge,
 		arg.EdgeTokenValidityInterval,
+		arg.IsTrialing,
 	)
 	var i Property
 	err := row.Scan(

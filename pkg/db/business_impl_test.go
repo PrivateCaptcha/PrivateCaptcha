@@ -889,8 +889,8 @@ func TestBusinessStoreImplCreateNewProperty(t *testing.T) {
 	t.Run("ErrNoRows", func(t *testing.T) {
 		store := setupTestStore(t, pgx.ErrNoRows)
 		_, _, err := store.CreateNewProperty(context.Background(), &dbgen.CreatePropertyParams{Name: "valid", Domain: testDomain}, &dbgen.Organization{ID: 1})
-		if err == nil {
-			t.Errorf("expected error, got nil")
+		if !errors.Is(err, ErrPropertyDomainTaken) {
+			t.Errorf("expected ErrPropertyDomainTaken, got %v", err)
 		}
 	})
 

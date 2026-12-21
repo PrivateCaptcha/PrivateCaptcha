@@ -27,6 +27,7 @@ var (
 	ErrAlreadyExists           = errors.New("record already exists")
 	ErrDisabled                = errors.New("entity is disabled")
 	ErrPermissions             = errors.New("insufficient permissions")
+	ErrPropertyDomainTaken     = errors.New("property domain is already registered")
 	ErrPropertyAttachedToForm  = errors.New("property is attached to an active form")
 	errInvalidCacheType        = errors.New("cache record type does not match")
 	ErrSubscriptionLinkChanged = errors.New("user subscription link no longer matches")

@@ -1973,9 +1973,13 @@ func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *db
 
 	params.OrgID = Int(org.ID)
 	params.OrgOwnerID = org.UserID
+	params.Domain = strings.ToLower(params.Domain)
 
 	property, err := impl.querier.CreateProperty(ctx, params)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil, ErrPropertyDomainTaken
+		}
 		slog.ErrorContext(ctx, "Failed to create property in DB", "name", params.Name, "org", params.OrgID, common.ErrAttr(err))
 		return nil, nil, err
 	}

@@ -485,6 +485,72 @@ func TestPostNewOrgProperty(t *testing.T) {
 	})
 }
 
+func TestTrialPropertyDomain(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	owner, original, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Owner", testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const domain = "portal-trial.example.com"
+	if _, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(owner.ID, domain), original); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(mux)
+	cookie, err := portal_tests.AuthenticateSuite(ctx, user.Email, mux, server.XSRF, server.Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgID := server.IDHasher.Encrypt(int(org.ID))
+	request := func(endpoint string) *http.Request {
+		values := url.Values{
+			common.ParamName:        {"Trial site"},
+			common.ParamDomain:      {strings.ToUpper(domain)},
+			common.ParamIgnoreError: {"true"},
+			common.ParamURL:         {"https://hooks.example.com/submit"},
+		}
+		path := server.PartsURL(common.OrgEndpoint, orgID, endpoint, common.NewEndpoint)
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(values.Encode()))
+		req.AddCookie(cookie)
+		req.SetPathValue(common.ParamOrg, orgID)
+		req.Header.Set(common.HeaderContentType, common.ContentTypeURLEncoded)
+		return req
+	}
+
+	vm, err := server.postNewOrgProperty(httptest.NewRecorder(), request(common.PropertyEndpoint))
+	if err != nil || vm.View != createPropertyTemplate || vm.Model.(*propertyWizardRenderContext).ErrorMessage != common.StatusPropertyDomainTakenError.String() {
+		t.Fatalf("expected duplicate domain error for property, got %v, %v", vm, err)
+	}
+	vm, err = server.postNewOrgForm(httptest.NewRecorder(), request(common.FormEndpoint))
+	if err != nil || vm.View != formWizardNewTemplate || vm.Model.(*formWizardRenderContext).ErrorMessage != common.StatusPropertyDomainTakenError.String() {
+		t.Fatalf("expected duplicate domain error for form, got %v, %v", vm, err)
+	}
+	if count, err := store.Impl().RetrieveOrgPropertiesCount(ctx, org.ID); err != nil || count != 0 {
+		t.Fatalf("expected no properties, count=%d, err=%v", count, err)
+	}
+
+	related, _, err := store.Impl().CreateNewOrganization(ctx, "Related", owner.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Impl().InviteUserToOrg(ctx, owner, related, user); err != nil {
+		t.Fatal(err)
+	}
+	vm, err = server.postNewOrgProperty(httptest.NewRecorder(), request(common.PropertyEndpoint))
+	if err != nil || vm.View != propertyWizardClientSetupTemplate {
+		t.Fatalf("expected invite to allow domain reuse, got %v, %v", vm, err)
+	}
+}
+
 func TestPostNewOrgPropertyNormalizesDomainCase(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -509,7 +575,7 @@ func TestPostNewOrgPropertyNormalizesDomainCase(t *testing.T) {
 	form := url.Values{}
 	form.Set(common.ParamCSRFToken, server.XSRF.Token(strconv.Itoa(int(user.ID))))
 	form.Set(common.ParamName, propertyName)
-	form.Set(common.ParamDomain, "Example.com")
+	form.Set(common.ParamDomain, "Property.Example.com")
 	form.Set(common.ParamIgnoreError, "true")
 
 	req := httptest.NewRequest("POST", fmt.Sprintf("/org/%s/property/new", server.IDHasher.Encrypt(int(org.ID))),
@@ -532,8 +598,8 @@ func TestPostNewOrgPropertyNormalizesDomainCase(t *testing.T) {
 	if count := len(pp); count != 1 {
 		t.Fatalf("Unexpected number of properties in org: %v", count)
 	}
-	if pp[0].Domain != "example.com" {
-		t.Errorf("Expected normalized domain %q, got %q (raw input was %q)", "example.com", pp[0].Domain, "Example.com")
+	if pp[0].Domain != "property.example.com" {
+		t.Errorf("Expected normalized domain %q, got %q", "property.example.com", pp[0].Domain)
 	}
 }
 
@@ -591,7 +657,7 @@ func TestOnboardingWizardAPIKey(t *testing.T) {
 
 			form := url.Values{
 				common.ParamName:        {"First website"},
-				common.ParamDomain:      {"example.com"},
+				common.ParamDomain:      {fmt.Sprintf("onboarding-%d.example.com", org.ID)},
 				common.ParamIgnoreError: {"on"},
 			}
 			if tc.onboarding {
@@ -2547,7 +2613,7 @@ func runOrgMemberPropertyCreationPortalTest(t *testing.T, memberSubscrParams *db
 	form := url.Values{}
 	form.Set(common.ParamCSRFToken, csrfToken)
 	form.Set(common.ParamName, propertyName)
-	form.Set(common.ParamDomain, "google.com")
+	form.Set(common.ParamDomain, t.Name()+".example.com")
 	form.Set(common.ParamIgnoreError, "true")
 
 	// Step 1: Verify that non-member cannot create properties in the org

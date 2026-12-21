@@ -2,6 +2,7 @@ package portal
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -217,7 +218,6 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 		renderCtx.DomainError = domainStatus.String()
 		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
 	}
-	domain = strings.ToLower(domain)
 
 	renderCtx.URL = strings.TrimSpace(r.FormValue(common.ParamURL))
 	if len(renderCtx.URL) == 0 {
@@ -231,7 +231,8 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
 	}
 
-	if limitError := s.validatePropertiesLimit(ctx, org, user); len(limitError) > 0 {
+	isTrialing, limitError := s.validatePropertiesLimit(ctx, org, user)
+	if len(limitError) > 0 {
 		renderCtx.ErrorMessage = limitError
 		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
 	}
@@ -242,6 +243,7 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 	}
 
 	propertyParams := db.NewDefaultPropertyParams("" /*name*/, domain, user.ID)
+	propertyParams.IsTrialing = isTrialing
 	var form *dbgen.Form
 	var property *dbgen.Property
 	auditEvents, err := s.Store.WithTx(ctx, func(impl *db.BusinessStoreImpl) ([]*common.AuditLogEvent, error) {
@@ -258,6 +260,10 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 		}, org)
 		return createAuditEvents, innerErr
 	})
+	if errors.Is(err, db.ErrPropertyDomainTaken) {
+		renderCtx.ErrorMessage = common.StatusPropertyDomainTakenError.String()
+		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to create the form", common.ErrAttr(err))
 		renderCtx.ErrorMessage = "Failed to create the form. Please try again later."

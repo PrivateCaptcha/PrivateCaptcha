@@ -470,6 +470,7 @@ func (s *Server) doCreateProperties(ctx context.Context, tlog *slog.Logger, user
 	limitCheckIndex := 1
 	canUseArgon2ID := s.canUseArgon2ID(ctx, &user.ID, &org.ID)
 	canUseEmptyDomains := s.FeatureFlags.Enabled(ctx, common.FeatureEmptyDomains, &user.ID, &org.ID)
+	isTrialing := s.Auth.PlanService.IsSubscriptionTrialing(subscr.Status)
 
 	for i, property := range params.Properties {
 		if i > 0 {
@@ -491,7 +492,7 @@ func (s *Server) doCreateProperties(ctx context.Context, tlog *slog.Logger, user
 			tlog.WarnContext(ctx, "Property domain is empty", "index", i)
 			status = common.StatusPropertyDomainEmptyError
 		} else {
-			status = s.doCreateProperty(ctx, tlog.With("index", i), property, user, org, canUseEmptyDomains)
+			status = s.doCreateProperty(ctx, tlog.With("index", i), property, user, org, canUseEmptyDomains, isTrialing)
 		}
 		results = append(results, &operationResult{Code: status})
 
@@ -511,7 +512,7 @@ func (s *Server) doCreateProperties(ctx context.Context, tlog *slog.Logger, user
 	return results, nil
 }
 
-func (s *Server) doCreateProperty(ctx context.Context, tlog *slog.Logger, property *apiCreatePropertyInput, user *dbgen.User, org *dbgen.Organization, canUseEmptyDomain bool) common.StatusCode {
+func (s *Server) doCreateProperty(ctx context.Context, tlog *slog.Logger, property *apiCreatePropertyInput, user *dbgen.User, org *dbgen.Organization, canUseEmptyDomain, isTrialing bool) common.StatusCode {
 	// this should have been filtered out when we validated user request
 	// but we repeat this here because we save to DB _exact_ user request
 	domain := ""
@@ -550,6 +551,7 @@ func (s *Server) doCreateProperty(ctx context.Context, tlog *slog.Logger, proper
 		Name:                      property.Name,
 		CreatorID:                 db.Int(user.ID),
 		Domain:                    domain,
+		IsTrialing:                isTrialing,
 		Level:                     db.Int2(int16(*property.Level)),
 		Growth:                    dbgen.DifficultyGrowth(*property.Growth),
 		ValidityInterval:          time.Duration(*property.ValiditySeconds) * time.Second,
@@ -559,6 +561,9 @@ func (s *Server) doCreateProperty(ctx context.Context, tlog *slog.Logger, proper
 		MaxReplayCount:            int32(*property.MaxReplayCount),
 		Challenge:                 dbgen.NullChallengeType{ChallengeType: dbgen.ChallengeType(property.Challenge), Valid: property.Challenge != ""},
 	}, org)
+	if errors.Is(err, db.ErrPropertyDomainTaken) {
+		return common.StatusPropertyDomainTakenError
+	}
 	if err != nil {
 		tlog.ErrorContext(ctx, "Failed to create the property", common.ErrAttr(err))
 		return common.StatusFailure

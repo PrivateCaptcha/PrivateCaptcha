@@ -137,6 +137,7 @@ func TestHandlePropertiesRechecksChallengeSupport(t *testing.T) {
 				srv := &Server{
 					FeatureFlags:       stubFeatureFlags(true),
 					BusinessDB:         store,
+					Auth:               server.Auth,
 					SubscriptionLimits: server.SubscriptionLimits,
 					IDHasher:           server.IDHasher,
 					Verifier:           &Verifier{Argon2IDMemoryBudgetKey: budget},
