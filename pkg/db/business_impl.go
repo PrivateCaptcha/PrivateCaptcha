@@ -1952,7 +1952,7 @@ func (impl *BusinessStoreImpl) FindOrg(ctx context.Context, name string, user *d
 }
 
 func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *dbgen.CreatePropertyParams, org *dbgen.Organization) (*dbgen.Property, *common.AuditLogEvent, error) {
-	if params == nil || params.Name == "" || utf8.RuneCountInString(params.Domain) > maxPropertyDomainLength {
+	if params == nil || params.Name == "" {
 		return nil, nil, ErrInvalidInput
 	}
 
@@ -1963,18 +1963,10 @@ func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *db
 	params.OrgID = Int(org.ID)
 	params.OrgOwnerID = org.UserID
 	params.Domain = strings.ToLower(params.Domain)
-	params.DomainASCII = canonicalPropertyDomain(ctx, params.Domain)
-	params.ReservedDomain = impl.isServiceDomain(params.DomainASCII)
-	params.PortalLoginID = UUIDFromSiteKey(PortalLoginSitekey)
-	if params.IsTrialing {
-		params.ParentDomains = propertyParentDomains(params.DomainASCII)
-	}
+	params.DomainASCII = propertyDomainOverride(ctx, params.Domain)
 
 	property, err := impl.querier.CreateProperty(ctx, params)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, nil, ErrPropertyDomainTaken
-		}
 		slog.ErrorContext(ctx, "Failed to create property in DB", "name", params.Name, "org", params.OrgID, common.ErrAttr(err))
 		return nil, nil, err
 	}
@@ -4538,6 +4530,42 @@ func (impl *BusinessStoreImpl) ValidatePropertyName(ctx context.Context, name st
 		}
 	}
 
+	return common.StatusOK
+}
+
+func (impl *BusinessStoreImpl) ValidatePropertyDomain(ctx context.Context, domain string, userID, orgID int32, isTrialing bool) common.StatusCode {
+	if domain == "" {
+		return common.StatusOK
+	}
+	if utf8.RuneCountInString(domain) > maxPropertyDomainLength {
+		return common.StatusPropertyDomainNameInvalidError
+	}
+	hostname, ok := canonicalPropertyDomain(ctx, strings.ToLower(domain))
+	if !ok {
+		return common.StatusPropertyDomainNameInvalidError
+	}
+	reserved := impl.isServiceDomain(hostname)
+	if !reserved && !isTrialing {
+		return common.StatusOK
+	}
+	if impl.querier == nil {
+		return common.StatusFailure
+	}
+	allowed, err := impl.querier.IsPropertyDomainAllowed(ctx, &dbgen.IsPropertyDomainAllowedParams{
+		Hostname:       hostname,
+		ParentDomains:  propertyParentDomains(hostname),
+		CreatorID:      userID,
+		OrgID:          orgID,
+		ReservedDomain: reserved,
+		PortalLoginID:  UUIDFromSiteKey(PortalLoginSitekey),
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to check property domain", "orgID", orgID, common.ErrAttr(err))
+		return common.StatusFailure
+	}
+	if !allowed {
+		return common.StatusPropertyDomainTakenError
+	}
 	return common.StatusOK
 }
 

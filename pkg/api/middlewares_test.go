@@ -471,7 +471,7 @@ func TestIsOriginAllowedNormalizedDomain(t *testing.T) {
 
 	property := &dbgen.Property{
 		Domain:          "g\u00f6\u00f6gle.com",
-		DomainASCII:     "xn--ggle-5qaa.com",
+		DomainASCII:     db.Text("xn--ggle-5qaa.com"),
 		AllowSubdomains: true,
 	}
 	for _, tc := range []struct {
@@ -518,9 +518,7 @@ func TestIsOriginAllowedTrailingDotDomain(t *testing.T) {
 			t.Fatalf("ParseDomainName(%q) = %q, want %q", raw, parsed, "example.com")
 		}
 
-		// Mirror normalizePropertyDomain (pkg/db/business_impl.go): the stored
-		// domain is fed to idna.Lookup.ToASCII to derive DomainASCII, which
-		// isOriginAllowed prefers over Domain.
+		// Check the ASCII representation used by the origin check.
 		ascii, err := idna.Lookup.ToASCII(parsed)
 		if err != nil {
 			t.Fatalf("ToASCII(%q) returned error: %v", parsed, err)
@@ -531,7 +529,7 @@ func TestIsOriginAllowedTrailingDotDomain(t *testing.T) {
 
 		property := &dbgen.Property{
 			Domain:          parsed,
-			DomainASCII:     ascii,
+			DomainASCII:     db.Text(""),
 			AllowSubdomains: true,
 		}
 		for _, tc := range []struct {

@@ -533,11 +533,13 @@ func TestCanonicalPropertyDomain(t *testing.T) {
 		{domain: "g\u00f6\u00f6gle.com", ascii: "xn--ggle-5qaa.com"},
 		{domain: "xn--ggle-5qaa.com", ascii: "xn--ggle-5qaa.com"},
 		{domain: "bu\u0308cher.example", ascii: "xn--bcher-kva.example"},
-		{domain: "invalid\xff.com", ascii: "invalid\xff.com"},
 	} {
-		if got := canonicalPropertyDomain(t.Context(), tc.domain); got != tc.ascii {
+		if got, ok := canonicalPropertyDomain(t.Context(), tc.domain); !ok || got != tc.ascii {
 			t.Errorf("canonicalPropertyDomain(%q) = %q, want %q", tc.domain, got, tc.ascii)
 		}
+	}
+	if propertyDomainOverride(t.Context(), "invalid\xff.com").Valid {
+		t.Error("invalid IDNA must remain unchecked")
 	}
 }
 
@@ -883,19 +885,26 @@ func TestBusinessStoreImplFindOrg(t *testing.T) {
 	})
 }
 
-func TestBusinessStoreImplCreateNewProperty(t *testing.T) {
-	t.Run("OversizedDomain", func(t *testing.T) {
-		params := &dbgen.CreatePropertyParams{
-			Name:       "valid",
-			Domain:     strings.Repeat("a.", 128) + "example.com",
-			IsTrialing: true,
+func TestBusinessStoreImplValidatePropertyDomain(t *testing.T) {
+	store := setupTestStore(t, pgx.ErrNoRows)
+	for _, tc := range []struct {
+		domain string
+		trial  bool
+		want   common.StatusCode
+	}{
+		{domain: strings.Repeat("a.", 128) + "example.com", trial: true, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: "invalid\xff.com", trial: true, want: common.StatusPropertyDomainNameInvalidError},
+		{domain: "example.com", trial: true, want: common.StatusFailure},
+		{domain: "example.com", trial: false, want: common.StatusOK},
+		{domain: "", trial: true, want: common.StatusOK},
+	} {
+		if got := store.ValidatePropertyDomain(t.Context(), tc.domain, 1, 2, tc.trial); got != tc.want {
+			t.Errorf("ValidatePropertyDomain(%q, trial=%t) = %v, want %v", tc.domain, tc.trial, got, tc.want)
 		}
-		_, _, err := setupTestStore(t, nil).CreateNewProperty(t.Context(), params, &dbgen.Organization{ID: 1})
-		if !errors.Is(err, ErrInvalidInput) {
-			t.Fatalf("expected ErrInvalidInput, got %v", err)
-		}
-	})
+	}
+}
 
+func TestBusinessStoreImplCreateNewProperty(t *testing.T) {
 	t.Run("AllowsEmptyDomain", func(t *testing.T) {
 		querier := &createPropertyQuerierStub{
 			QuerierStub: &QuerierStub{},
@@ -936,8 +945,8 @@ func TestBusinessStoreImplCreateNewProperty(t *testing.T) {
 	t.Run("ErrNoRows", func(t *testing.T) {
 		store := setupTestStore(t, pgx.ErrNoRows)
 		_, _, err := store.CreateNewProperty(context.Background(), &dbgen.CreatePropertyParams{Name: "valid", Domain: testDomain}, &dbgen.Organization{ID: 1})
-		if !errors.Is(err, ErrPropertyDomainTaken) {
-			t.Errorf("expected ErrPropertyDomainTaken, got %v", err)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			t.Errorf("expected ErrNoRows, got %v", err)
 		}
 	})
 

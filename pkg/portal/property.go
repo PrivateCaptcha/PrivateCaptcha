@@ -526,6 +526,10 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 		renderCtx.ErrorMessage = limitError
 		return &ViewModel{Model: renderCtx, View: createPropertyTemplate, IsNew: false}, nil
 	}
+	if status := s.Store.Impl().ValidatePropertyDomain(ctx, domain, user.ID, org.ID, isTrialing); !status.Success() {
+		renderCtx.ErrorMessage = status.String()
+		return &ViewModel{Model: renderCtx, View: createPropertyTemplate, IsNew: false}, nil
+	}
 
 	// Creating the property invalidates these caches, so check before the write.
 	firstSession, _ := sess.Get(ctx, session.KeyFirstSession).(bool)
@@ -533,12 +537,7 @@ func (s *Server) postNewOrgProperty(w http.ResponseWriter, r *http.Request) (*Vi
 	onboardingEligible := firstSession && (renderCtx.FromOnboarding || !s.isEnterprise()) && org.UserID == db.Int(user.ID) &&
 		s.Store.Impl().GetCachedOnboardingAPIKeyEligibility(ctx, user.ID, org.ID, 0)
 	params := db.NewDefaultPropertyParams(renderCtx.Name, domain, user.ID)
-	params.IsTrialing = isTrialing
 	property, auditEvent, err := s.Store.Impl().CreateNewProperty(ctx, params, org)
-	if errors.Is(err, db.ErrPropertyDomainTaken) {
-		renderCtx.ErrorMessage = common.StatusPropertyDomainTakenError.String()
-		return &ViewModel{Model: renderCtx, View: createPropertyTemplate, IsNew: false}, nil
-	}
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to create the property", common.ErrAttr(err))
 		renderCtx.ErrorMessage = "Failed to create the property. Please try again later."

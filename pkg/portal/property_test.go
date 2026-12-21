@@ -341,7 +341,7 @@ func TestPostNewOrgProperty(t *testing.T) {
 
 	propertyName := t.Name() + "Property"
 	const domain = "g\u00f6\u00f6gle.com"
-	const domainASCII = "xn--ggle-5qaa.com"
+	domainASCII := db.Text("xn--ggle-5qaa.com")
 
 	form := url.Values{}
 	form.Set(common.ParamCSRFToken, server.XSRF.Token(strconv.Itoa(int(user.ID))))
@@ -375,7 +375,7 @@ func TestPostNewOrgProperty(t *testing.T) {
 		t.Errorf("Unexpected property in org: %v", property.Name)
 	}
 	if property.Domain != domain || property.DomainASCII != domainASCII {
-		t.Errorf("Unexpected property domains: raw=%q ASCII=%q", property.Domain, property.DomainASCII)
+		t.Errorf("Unexpected property domains: raw=%q ASCII=%v", property.Domain, property.DomainASCII)
 	}
 	sitekey := db.UUIDToSiteKey(property.ExternalID)
 	cached, _, err := store.Impl().GetCachedPropertyBySitekey(ctx, sitekey)
@@ -383,7 +383,7 @@ func TestPostNewOrgProperty(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cached.Domain != domain || cached.DomainASCII != domainASCII {
-		t.Errorf("Unexpected cached property domains: raw=%q ASCII=%q", cached.Domain, cached.DomainASCII)
+		t.Errorf("Unexpected cached property domains: raw=%q ASCII=%v", cached.Domain, cached.DomainASCII)
 	}
 
 	for _, tc := range []struct {
@@ -436,7 +436,7 @@ func TestPostNewOrgProperty(t *testing.T) {
 				}
 				p := properties[0]
 				if p.Domain != domain || p.DomainASCII != domainASCII {
-					t.Errorf("Unexpected property domains: raw=%q ASCII=%q", p.Domain, p.DomainASCII)
+					t.Errorf("Unexpected property domains: raw=%q ASCII=%v", p.Domain, p.DomainASCII)
 				}
 			}
 		})
@@ -462,7 +462,7 @@ func TestPostNewOrgProperty(t *testing.T) {
 				}
 				p := properties[0]
 				if p.Domain != domain || p.DomainASCII != domainASCII {
-					t.Errorf("Unexpected property domains: raw=%q ASCII=%q", p.Domain, p.DomainASCII)
+					t.Errorf("Unexpected property domains: raw=%q ASCII=%v", p.Domain, p.DomainASCII)
 				}
 			}
 		})
@@ -473,14 +473,14 @@ func TestPostNewOrgProperty(t *testing.T) {
 			t.Fatal(err)
 		}
 		if updated.Domain != domain || updated.DomainASCII != domainASCII {
-			t.Errorf("Unexpected updated property domains: raw=%q ASCII=%q", updated.Domain, updated.DomainASCII)
+			t.Errorf("Unexpected updated property domains: raw=%q ASCII=%v", updated.Domain, updated.DomainASCII)
 		}
 		cached, _, err := store.Impl().GetCachedPropertyBySitekey(ctx, sitekey)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if cached.Domain != domain || cached.DomainASCII != domainASCII {
-			t.Errorf("Unexpected cached property domains after update: raw=%q ASCII=%q", cached.Domain, cached.DomainASCII)
+			t.Errorf("Unexpected cached property domains after update: raw=%q ASCII=%v", cached.Domain, cached.DomainASCII)
 		}
 	})
 }
@@ -603,6 +603,9 @@ func TestPostNewOrgPropertyNormalizesDomainCase(t *testing.T) {
 	}
 	if pp[0].Domain != "property.example.com" {
 		t.Errorf("Expected normalized domain %q, got %q", "property.example.com", pp[0].Domain)
+	}
+	if pp[0].DomainASCII != db.Text("") {
+		t.Errorf("Expected an empty ASCII override, got %v", pp[0].DomainASCII)
 	}
 }
 

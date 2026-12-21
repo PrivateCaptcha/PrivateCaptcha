@@ -8,61 +8,82 @@ import (
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
+	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
-func canonicalPropertyDomain(ctx context.Context, domain string) string {
+func canonicalPropertyDomain(ctx context.Context, domain string) (string, bool) {
 	if domain == "" {
-		return ""
+		return "", true
 	}
 	ascii, err := idna.Lookup.ToASCII(domain)
 	ascii = strings.TrimSuffix(ascii, ".")
 	if err != nil || ascii == "" {
 		slog.WarnContext(ctx, "Failed to normalize property domain", "domain", domain, common.ErrAttr(err))
-		// Preserve the origin check's fallback for invalid legacy domains.
-		return domain
+		return domain, false
 	}
-	return ascii
+	return ascii, true
+}
+
+func propertyDomainOverride(ctx context.Context, domain string) pgtype.Text {
+	ascii, ok := canonicalPropertyDomain(ctx, domain)
+	if !ok {
+		return pgtype.Text{}
+	}
+	if ascii == domain {
+		return Text("")
+	}
+	return Text(ascii)
 }
 
 // Keep origin checks working for properties awaiting the on-demand backfill.
 func normalizePropertyDomain(ctx context.Context, property *dbgen.Property) {
-	if property != nil && property.DomainASCII == "" && property.Domain != "" {
-		property.DomainASCII = canonicalPropertyDomain(ctx, property.Domain)
+	if property != nil && !property.DomainASCII.Valid {
+		property.DomainASCII = propertyDomainOverride(ctx, property.Domain)
 	}
 }
 
-func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context) error {
+func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batchSize int32) error {
+	if batchSize <= 0 {
+		return ErrInvalidInput
+	}
 	if impl.querier == nil {
 		return ErrMaintenance
 	}
 
-	var lastID int32
-	total := 0
+	query := &dbgen.GetPropertyDomainsToNormalizeParams{BatchSize: batchSize}
+	var total, skipped int64
 	for {
-		rows, err := impl.querier.GetPropertyDomainsToNormalize(ctx, lastID)
+		batch, err := impl.querier.GetPropertyDomainsToNormalize(ctx, query)
 		if err != nil {
 			return err
 		}
-		if len(rows) == 0 {
-			slog.InfoContext(ctx, "Property domain backfill complete", "processed", total)
+		if batch.BatchCount == 0 {
+			slog.InfoContext(ctx, "Property domain backfill complete", "processed", total, "skipped", skipped)
 			return nil
 		}
-		params := &dbgen.BackfillPropertyDomainsParams{
-			Ids:     make([]int32, len(rows)),
-			Domains: make([]string, len(rows)),
+		updates := &dbgen.BackfillPropertyDomainsParams{
+			Ids:     batch.Ids[:0],
+			Domains: batch.Domains[:0],
 		}
-		for i, row := range rows {
-			params.Ids[i] = row.ID
-			params.Domains[i] = canonicalPropertyDomain(ctx, row.Domain)
+		for i, domain := range batch.Domains {
+			ascii := propertyDomainOverride(ctx, domain)
+			if !ascii.Valid {
+				skipped++
+				continue
+			}
+			updates.Ids = append(updates.Ids, batch.Ids[i])
+			updates.Domains = append(updates.Domains, ascii.String)
 		}
-		if err := impl.querier.BackfillPropertyDomains(ctx, params); err != nil {
-			return err
+		if len(updates.Ids) > 0 {
+			if err := impl.querier.BackfillPropertyDomains(ctx, updates); err != nil {
+				return err
+			}
 		}
-		lastID = rows[len(rows)-1].ID
-		total += len(rows)
-		slog.DebugContext(ctx, "Backfilled property domains", "lastID", lastID, "processed", total)
+		query.AfterID = batch.LastID
+		total += batch.BatchCount
+		slog.DebugContext(ctx, "Backfilled property domains", "lastID", batch.LastID, "processed", total)
 	}
 }
 
@@ -73,7 +94,7 @@ func (s *BusinessStore) ConfigureServiceDomains(ctx context.Context, hosts ...st
 		if host == "" || common.IsIPAddress(host) {
 			continue
 		}
-		domain := canonicalPropertyDomain(ctx, host)
+		domain, _ := canonicalPropertyDomain(ctx, host)
 		if root, err := publicsuffix.EffectiveTLDPlusOne(domain); err == nil {
 			domain = root
 		}

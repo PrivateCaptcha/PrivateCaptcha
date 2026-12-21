@@ -505,7 +505,7 @@ func (am *AuthMiddleware) originAllowed(r *http.Request, origin string) (bool, [
 }
 
 func isOriginAllowed(origin string, property *dbgen.Property) bool {
-	domain := property.DomainASCII
+	domain := property.DomainASCII.String
 	if len(domain) == 0 {
 		domain = property.Domain
 	}

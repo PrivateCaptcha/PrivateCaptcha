@@ -553,12 +553,14 @@ func (s *Server) doCreateProperty(
 	if err := s.EdgeTokens.ValidateProperty(ctx, domain, edgeTTL); err != nil {
 		return common.StatusPropertyEdgeDomainError
 	}
+	if status := s.BusinessDB.Impl().ValidatePropertyDomain(ctx, domain, user.ID, org.ID, isTrialing); !status.Success() {
+		return status
+	}
 
 	_, auditEvent, err := s.BusinessDB.Impl().CreateNewProperty(ctx, &dbgen.CreatePropertyParams{
 		Name:                      property.Name,
 		CreatorID:                 db.Int(user.ID),
 		Domain:                    domain,
-		IsTrialing:                isTrialing,
 		Level:                     db.Int2(int16(*property.Level)),
 		Growth:                    dbgen.DifficultyGrowth(*property.Growth),
 		ValidityInterval:          time.Duration(*property.ValiditySeconds) * time.Second,
@@ -568,9 +570,6 @@ func (s *Server) doCreateProperty(
 		MaxReplayCount:            int32(*property.MaxReplayCount),
 		Challenge:                 dbgen.NullChallengeType{ChallengeType: dbgen.ChallengeType(property.Challenge), Valid: property.Challenge != ""},
 	}, org)
-	if errors.Is(err, db.ErrPropertyDomainTaken) {
-		return common.StatusPropertyDomainTakenError
-	}
 	if err != nil {
 		tlog.ErrorContext(ctx, "Failed to create the property", common.ErrAttr(err))
 		return common.StatusFailure

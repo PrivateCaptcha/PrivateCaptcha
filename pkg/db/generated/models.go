@@ -795,7 +795,7 @@ type Property struct {
 	MaxReplayCount            int32              `db:"max_replay_count" json:"max_replay_count"`
 	Challenge                 ChallengeType      `db:"challenge" json:"challenge"`
 	EdgeTokenValidityInterval time.Duration      `db:"edge_token_validity_interval" json:"edge_token_validity_interval"`
-	DomainASCII               string             `db:"domain_ascii" json:"domain_ascii"`
+	DomainASCII               pgtype.Text        `db:"domain_ascii" json:"domain_ascii"`
 	AllowSubdomains           bool               `db:"allow_subdomains" json:"allow_subdomains"`
 	AllowLocalhost            bool               `db:"allow_localhost" json:"allow_localhost"`
 	Enabled                   bool               `db:"enabled" json:"enabled"`

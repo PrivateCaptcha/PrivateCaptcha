@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -1226,10 +1225,8 @@ func TestApiTrialPropertyDomains(t *testing.T) {
 		t.Fatal(err)
 	}
 	check("Deleted", property.Domain, true, common.StatusOK)
-	params := db_tests.CreateNewPropertyParams(owner.ID, domain)
-	params.IsTrialing = true
-	if _, _, err := store.Impl().CreateNewProperty(ctx, params, original); err != nil {
-		t.Fatalf("same owner: %v", err)
+	if status := store.Impl().ValidatePropertyDomain(ctx, domain, owner.ID, original.ID, true); !status.Success() {
+		t.Fatalf("same owner: %v", status)
 	}
 	invite, _, err := store.Impl().InviteEmailToOrg(ctx, owner, original, strings.ToUpper(user.Email))
 	if err != nil {
@@ -1285,10 +1282,8 @@ func TestUnprotectedPropertyDomains(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, host := range []string{domain, "app." + domain} {
-			params := db_tests.CreateNewPropertyParams(user.ID, host)
-			params.IsTrialing = true
-			if _, _, err := store.Impl().CreateNewProperty(ctx, params, org); err != nil {
-				t.Errorf("unexpected restriction on %s: %v", host, err)
+			if status := store.Impl().ValidatePropertyDomain(ctx, host, user.ID, org.ID, true); !status.Success() {
+				t.Errorf("unexpected restriction on %s: %v", host, status)
 			}
 		}
 	}
@@ -1316,19 +1311,12 @@ func TestReservedPropertyDomains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	create := func(org *dbgen.Organization) error {
-		_, err := store.WithTx(ctx, func(impl *db.BusinessStoreImpl) ([]*common.AuditLogEvent, error) {
-			params := db_tests.CreateNewPropertyParams(admin.ID, "new.reserved.example")
-			_, _, err := impl.CreateNewProperty(ctx, params, org)
-			return nil, err
-		})
-		return err
+	const domain = "new.reserved.example"
+	if status := store.Impl().ValidatePropertyDomain(ctx, domain, admin.ID, other.ID, false); status != common.StatusPropertyDomainTakenError {
+		t.Fatalf("expected a reserved domain error outside the portal organization, got %v", status)
 	}
-	if err := create(other); !errors.Is(err, db.ErrPropertyDomainTaken) {
-		t.Fatalf("expected a reserved domain error outside the portal organization, got %v", err)
-	}
-	if err := create(internal); err != nil {
-		t.Fatalf("portal organization: %v", err)
+	if status := store.Impl().ValidatePropertyDomain(ctx, domain, admin.ID, internal.ID, true); !status.Success() {
+		t.Fatalf("portal organization: %v", status)
 	}
 }
 

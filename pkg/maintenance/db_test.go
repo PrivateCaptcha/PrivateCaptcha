@@ -12,6 +12,9 @@ func TestBackfillPropertyDomainsJobFailure(t *testing.T) {
 	want := errors.New("failed to retrieve property domains")
 	store := db.NewBusinessWithQuerier(nil, &db.QuerierStub{Error: want}, nil)
 	job := &BackfillPropertyDomainsJob{Store: store}
+	if err := job.RunOnce(t.Context(), &BackfillPropertyDomainsParams{BatchSize: 0}); !errors.Is(err, db.ErrInvalidInput) {
+		t.Fatalf("expected invalid batch size error, got %v", err)
+	}
 	if err := job.RunOnce(t.Context(), job.NewParams()); !errors.Is(err, want) {
 		t.Fatalf("expected query error, got %v", err)
 	}

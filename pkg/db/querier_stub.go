@@ -13,8 +13,12 @@ type QuerierStub struct {
 
 var _ dbgen.Querier = (*QuerierStub)(nil)
 
-func (s *QuerierStub) GetPropertyDomainsToNormalize(ctx context.Context, id int32) ([]*dbgen.GetPropertyDomainsToNormalizeRow, error) {
-	return nil, s.Error
+func (s *QuerierStub) GetPropertyDomainsToNormalize(ctx context.Context, arg *dbgen.GetPropertyDomainsToNormalizeParams) (*dbgen.GetPropertyDomainsToNormalizeRow, error) {
+	return &dbgen.GetPropertyDomainsToNormalizeRow{}, s.Error
+}
+
+func (s *QuerierStub) IsPropertyDomainAllowed(ctx context.Context, arg *dbgen.IsPropertyDomainAllowedParams) (bool, error) {
+	return true, s.Error
 }
 
 func (s *QuerierStub) BackfillPropertyDomains(ctx context.Context, arg *dbgen.BackfillPropertyDomainsParams) error {
