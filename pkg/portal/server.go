@@ -111,6 +111,13 @@ type AlertRenderContext struct {
 	InfoMessage    string
 }
 
+func (arc *AlertRenderContext) Empty() bool {
+	return len(arc.ErrorMessage) == 0 &&
+		len(arc.SuccessMessage) == 0 &&
+		len(arc.WarningMessage) == 0 &&
+		len(arc.InfoMessage) == 0
+}
+
 type CaptchaRenderContext struct {
 	CaptchaError         string
 	CaptchaEndpoint      string
