@@ -59,6 +59,7 @@ const (
 	ServerSetupEndpoint    = "serversetup"
 	TestEndpoint           = "test"
 	CacheEndpoint          = "cache"
+	ThrottlingEndpoint     = "throttling"
 	SearchEndpoint         = "search"
 	UserAgentStatsEndpoint = "uastats"
 )

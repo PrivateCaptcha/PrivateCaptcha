@@ -84,6 +84,10 @@ func (ul *baseUserLimiter) DropUser(ctx context.Context, userID int32) {
 	}
 }
 
+func (ul *baseUserLimiter) ClearCache() {
+	ul.userLimits.Clear()
+}
+
 func (ul *baseUserLimiter) CheckUsers(ctx context.Context, batch map[int32]uint) error {
 	if len(batch) == 0 {
 		slog.DebugContext(ctx, "No users to check")

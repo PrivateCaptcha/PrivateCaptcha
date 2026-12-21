@@ -19,6 +19,26 @@ import (
 	"golang.org/x/net/idna"
 )
 
+func TestUserLimiterClearCache(t *testing.T) {
+	ctx := t.Context()
+	limiter := NewUserLimiter(nil, nil)
+	const limitedUserID, unrestrictedUserID = 1, 2
+	if err := limiter.userLimits.Set(ctx, limitedUserID, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := limiter.userLimits.SetMissing(ctx, unrestrictedUserID); err != nil {
+		t.Fatal(err)
+	}
+
+	limiter.ClearCache()
+
+	for _, userID := range []int32{limitedUserID, unrestrictedUserID} {
+		if _, err := limiter.EvaluateAPIAccess(ctx, userID); err != db.ErrCacheMiss {
+			t.Errorf("user %d: expected cache miss after clearing limiter, got %v", userID, err)
+		}
+	}
+}
+
 type edgeBackfillQuerier struct {
 	*db.QuerierStub
 	rows          []*dbgen.GetEdgeSettingsBySitekeyRow
