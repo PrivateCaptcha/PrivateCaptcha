@@ -18,7 +18,7 @@
 {{end}}
 
 <div class="pc-chart-card overflow-hidden mt-12">
-    <div class="px-4 pt-5 sm:px-6 relative z-0" x-data="chartComponent()" x-effect="updateChart(reportPeriod, reportController.signal)">
+    <div class="px-4 py-5 sm:px-6 relative z-0" x-effect="updateChart(reportPeriod, reportController.signal)">
         <h2 class="text-base font-bold text-pc-grey-950">Captcha Requests</h2>
 
         <div>
@@ -43,24 +43,24 @@
                 data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.Stats }}"></div>
             <div x-cloak x-show="isLoading">{{template "property-stats-spinner" "property-spinner"}}</div>
         </div>
-
-        <section class="relative mt-4 border-t border-pc-pastel-80 mt-6 pt-10 py-12" aria-label="Traffic breakdown" :aria-busy="hasMainChartData && isBreakdownLoading" x-ref="breakdown" x-cloak x-show="!isLoading"
-            data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.UserAgentStatsEndpoint }}">
-            <div class="grid grid-cols-1 gap-16 px-[30px] lg:grid-cols-3" :class="{ invisible: hasMainChartData && isBreakdownLoading }">
-                {{template "property-user-agent-chart" (dict "Title" "Browsers" "Ref" "browserChart")}}
-                {{template "property-user-agent-chart" (dict "Title" "Operating systems" "Ref" "osChart")}}
-                {{template "property-user-agent-chart" (dict "Title" "Devices" "Ref" "deviceChart")}}
-            </div>
-            <div x-cloak x-show="hasMainChartData && isBreakdownLoading">{{template "property-stats-spinner" "property-breakdown-spinner"}}</div>
-        </section>
     </div>
 </div>
 
-<section class="pc-chart-card overflow-hidden mt-12 px-4 py-5 sm:px-6" aria-labelledby="requester-heading"
-    x-data="requesterComponent()" x-effect="load(reportPeriod, reportController.signal)"
-    data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.RequesterStatsEndpoint }}">
-    <h2 id="requester-heading" class="text-base font-bold text-pc-grey-950">Top Requesters</h2>
-    <div class="relative mt-5 min-h-16" :aria-busy="isLoading" aria-live="polite">
+<section class="pc-chart-card overflow-hidden mt-12 px-4 py-5 sm:px-6" aria-labelledby="requester-heading">
+    <h2 id="requester-heading" class="text-base font-bold text-pc-grey-950">Requesters</h2>
+    <section class="relative mt-5" aria-label="Traffic breakdown" :aria-busy="isBreakdownLoading" x-ref="breakdown" x-cloak x-show="!isLoading"
+        data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.UserAgentStatsEndpoint }}">
+        <div class="grid grid-cols-1 gap-y-8 gap-x-16 lg:grid-cols-3" :class="{ invisible: isBreakdownLoading }">
+            {{template "property-user-agent-chart" (dict "Title" "Browsers" "Ref" "browserChart")}}
+            {{template "property-user-agent-chart" (dict "Title" "Operating systems" "Ref" "osChart")}}
+            {{template "property-user-agent-chart" (dict "Title" "Devices" "Ref" "deviceChart")}}
+        </div>
+        <div x-cloak x-show="isBreakdownLoading">{{template "property-stats-spinner" "property-breakdown-spinner"}}</div>
+    </section>
+
+    <div class="relative mt-10 min-h-16" :aria-busy="isLoading" aria-live="polite"
+        x-data="requesterComponent()" x-effect="load(reportPeriod, reportController.signal)"
+        data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.RequesterStatsEndpoint }}">
         <div x-show="isLoading">{{template "property-stats-spinner" "requester-spinner"}}</div>
         <p x-cloak x-show="!isLoading && !rows.length" class="py-4 text-sm text-pc-grey-600"
             x-text="error ? 'Could not load requesters. Select a period to retry.' : 'No requester activity for this period.'"></p>
@@ -70,10 +70,10 @@
                 <thead>
                     <tr class="border-b border-dashed border-pc-grey-250 bg-pc-blue-50">
                         <th scope="col" class="pc-table-head px-3">Requester</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasIssued">Issued</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasVerified">Verified</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasFailed">Failed</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasIssued && hasVerified">Verification rate</th>
+                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasIssued">Issued</th>
+                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasVerified">Verified</th>
+                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasFailed">Failed</th>
+                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasIssued && hasVerified">Verification rate</th>
                     </tr>
                 </thead>
                 <tbody class="pc-table-divide bg-white text-right tabular-nums text-pc-grey-800">
@@ -86,8 +86,8 @@
                                         <span class="sr-only">Request share: </span><span x-text="requestShare(row)"></span>
                                     </span>
                                 </div>
-                                <div x-show="row.requestShare != null" class="pc-share-bar mt-1" aria-hidden="true">
-                                    <span class="min-w-px !h-1" :style="{ width: (100 * row.requestShare) + '%' }"></span>
+                                <div x-show="row.requestShare != null" class="pc-share-bar mt-1 rounded-[1px]" aria-hidden="true">
+                                    <span class="min-w-px h-1" :style="{ width: (100 * row.requestShare) + '%' }"></span>
                                 </div>
                             </th>
                             <td class="px-3" x-show="hasIssued" x-text="row.issued?.toLocaleString()"></td>

@@ -1445,8 +1445,13 @@ func requesterNetwork(family uint8, prefix uint64) string {
 	}
 }
 
-func requesterStatsRange(period common.TimePeriod) (time.Time, time.Time, error) {
-	until := time.Now().UTC().Truncate(24 * time.Hour)
+func requesterStatsRange(now time.Time, period common.TimePeriod) (time.Time, time.Time, error) {
+	until := now.UTC().Truncate(24 * time.Hour)
+	if period == common.TimePeriodYear {
+		// ClickHouse deletes expired rows during merges. Start with the first day whose one-year TTL
+		// expires tomorrow or later. Subtract the year last because Feb 28 and 29 can expire together.
+		return until.AddDate(0, 0, 1).AddDate(-1, 0, 0), until, nil
+	}
 	from, err := propertyPuzzleStatsStart(until, period)
 	return from, until, err
 }
@@ -1490,7 +1495,7 @@ func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, user
 	if !ts.IsAvailable() {
 		return nil, ErrMaintenance
 	}
-	from, until, err := requesterStatsRange(period)
+	from, until, err := requesterStatsRange(time.Now(), period)
 	if err != nil {
 		slog.ErrorContext(ctx, "Invalid property requester stats period", "propertyID", propertyID, "period", period, common.ErrAttr(err))
 		return nil, err
@@ -2052,7 +2057,7 @@ func (groups requesterGroups) add(key requesterKey, attempted, verified bool) {
 }
 
 func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
-	from, until, err := requesterStatsRange(period)
+	from, until, err := requesterStatsRange(time.Now(), period)
 	if err != nil {
 		slog.ErrorContext(ctx, "Invalid property requester stats period", "propertyID", propertyID, "period", period, common.ErrAttr(err))
 		return nil, err

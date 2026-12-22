@@ -17,6 +17,25 @@ func TestMemoryTimeSeriesPing(t *testing.T) {
 	}
 }
 
+func TestRequesterStatsYearExcludesExpiredDays(t *testing.T) {
+	for today, firstRetained := range map[string]string{
+		"2026-12-22": "2025-12-23",
+		"2024-02-28": "2023-03-01",
+		"2024-02-29": "2023-03-01",
+		"2025-02-27": "2024-02-28",
+		"2025-02-28": "2024-03-01",
+	} {
+		day, err := time.Parse(time.DateOnly, today)
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, until, err := requesterStatsRange(day.Add(12*time.Hour), common.TimePeriodYear)
+		if err != nil || from.Format(time.DateOnly) != firstRetained || !until.Equal(day) {
+			t.Errorf("got [%v, %v), %v; want [%s, %s)", from, until, err, firstRetained, today)
+		}
+	}
+}
+
 func TestMemoryPropertyRequesterStats(t *testing.T) {
 	ts := NewMemoryTimeSeries()
 	ctx := t.Context()

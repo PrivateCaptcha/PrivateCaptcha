@@ -96,7 +96,7 @@
     {{ if eq $active "reports" }}
     <div class="mt-3 flex justify-end lg:absolute lg:right-0 lg:top-2 lg:mt-0">
         <div class="relative" @click.outside="periodOpen = false" @keydown.escape="periodOpen = false; $refs.periodButton.focus()">
-            <button type="button" class="pc-setup-button gap-x-1.5" x-ref="periodButton"
+            <button type="button" class="pc-setup-button min-w-48 justify-between gap-x-1.5" x-ref="periodButton"
                 @click="periodOpen = !periodOpen" :aria-expanded="periodOpen" aria-controls="report-period-options">
                 <span class="sr-only">Report period: </span>
                 <span x-text="reportPeriods[reportPeriod]">24 Hours</span>

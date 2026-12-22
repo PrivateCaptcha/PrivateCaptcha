@@ -52,13 +52,15 @@
         rows.append('div')
             .attr('aria-hidden', 'true')
             .attr('title', entry => formatCount.format(entry.count))
-            .attr('class', 'pc-share-bar')
+            .attr('class', 'pc-share-bar group rounded-pc')
             .append('span')
+            .attr('class', 'h-2 group-hover:bg-pc-pastel-250')
             .style('width', entry => `${100 * share(entry)}%`);
     }
 
     function propertyReports() {
         return {
+            ...chartComponent(),
             reportPeriods: { '24h': '24 Hours', '7d': '7 Days', '30d': '30 Days', '1y': '12 Months' },
             periodOpen: false,
             reportController: new AbortController(),
@@ -263,26 +265,34 @@
         return {
             isLoading: false,
             isBreakdownLoading: false,
-            hasMainChartData: false,
             challengesRequested: 0,
             challengesVerified: 0,
             csrRate: 0.0,
             async updateChart(period, signal) {
                 this.isLoading = true;
-                this.isBreakdownLoading = true;
-                this.hasMainChartData = false;
 
                 // Start the main request first. Its response determines whether to show breakdown results.
                 const requests = fetchPropertyStats(this.$refs.chart.dataset.statsUrl, period, signal);
                 const breakdown = fetchPropertyStats(this.$refs.breakdown.dataset.statsUrl, period, signal);
                 const data = await requests;
                 if (signal.aborted) return;
-                this.renderRequestsChart(data, period);
+                const hasData = Boolean(data?.verified && data.requested &&
+                    (data.verified.length > 0 || data.requested.length > 0));
+                this.isBreakdownLoading = hasData;
                 this.isLoading = false;
+                if (!hasData) {
+                    drawNoData(this.$refs.chart, period);
+                    this.renderBreakdownCharts();
+                    this.challengesRequested = 0;
+                    this.challengesVerified = 0;
+                    this.csrRate = "N/A";
+                    return;
+                }
+                this.renderRequestsChart(data, period);
 
                 const groups = await breakdown;
                 if (signal.aborted) return;
-                if (this.hasMainChartData) this.renderBreakdownCharts(groups);
+                this.renderBreakdownCharts(groups);
                 this.isBreakdownLoading = false;
             },
             renderBreakdownCharts(breakdown = {}) {
@@ -292,23 +302,12 @@
                 renderUserAgentChart(this.$refs.deviceChart, breakdown?.devices, errorMessage);
             },
             renderRequestsChart(data, period) {
-                this.hasMainChartData = Boolean(data?.verified && data.requested &&
-                    (data.verified.length > 0 || data.requested.length > 0));
-                if (this.hasMainChartData) {
-                    setChartData(this.$refs.chart, data, period);
-                    const requestedSum = d3.sum(data.requested, item => item.y);
-                    const verifiedSum = d3.sum(data.verified, item => item.y);
-                    this.challengesRequested = compactCount(requestedSum);
-                    this.challengesVerified = compactCount(verifiedSum);
-                    this.csrRate = verificationRate(verifiedSum, requestedSum);
-                } else {
-                    drawNoData(this.$refs.chart, period);
-                    this.renderBreakdownCharts();
-
-                    this.challengesRequested = 0;
-                    this.challengesVerified = 0;
-                    this.csrRate = "N/A";
-                }
+                setChartData(this.$refs.chart, data, period);
+                const requestedSum = d3.sum(data.requested, item => item.y);
+                const verifiedSum = d3.sum(data.verified, item => item.y);
+                this.challengesRequested = compactCount(requestedSum);
+                this.challengesVerified = compactCount(verifiedSum);
+                this.csrRate = verificationRate(verifiedSum, requestedSum);
             }
         }
     }

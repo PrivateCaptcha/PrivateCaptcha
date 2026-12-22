@@ -721,15 +721,12 @@ body.pc-vertical-stretch {
 }
 
 .pc-share-bar {
-    @apply rounded-pc bg-pc-pastel-80;
+    @apply bg-pc-pastel-80;
 }
 
 .pc-share-bar > span {
-    @apply block h-2 rounded-pc bg-pc-pastel-300;
-}
-
-.pc-share-bar:hover > span {
-    @apply bg-pc-pastel-250;
+    @apply block bg-pc-pastel-300;
+    border-radius: inherit;
 }
 
 .pc-code-block {
