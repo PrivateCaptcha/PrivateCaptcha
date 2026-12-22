@@ -777,7 +777,261 @@ func (v *PropertyRuleStatsPoint) UnmarshalJSON(data []byte) error {
 func (v *PropertyRuleStatsPoint) UnmarshalEasyJSON(l *jlexer.Lexer) {
 	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal4(l, v)
 }
-func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(in *jlexer.Lexer, out *FormStatsResponse) {
+func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(in *jlexer.Lexer, out *PropertyRequesterStatsResponse) {
+	isTopLevel := in.IsStart()
+	if in.IsNull() {
+		if isTopLevel {
+			in.Consumed()
+		}
+		in.Skip()
+		return
+	}
+	in.Delim('{')
+	for !in.IsDelim('}') {
+		key := in.UnsafeFieldName(false)
+		in.WantColon()
+		switch key {
+		case "requesters":
+			if in.IsNull() {
+				in.Skip()
+				out.Requesters = nil
+			} else {
+				in.Delim('[')
+				if out.Requesters == nil {
+					if !in.IsDelim(']') {
+						out.Requesters = make([]common.RequesterStat, 0, 0)
+					} else {
+						out.Requesters = []common.RequesterStat{}
+					}
+				} else {
+					out.Requesters = (out.Requesters)[:0]
+				}
+				for !in.IsDelim(']') {
+					var v25 common.RequesterStat
+					easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(in, &v25)
+					out.Requesters = append(out.Requesters, v25)
+					in.WantComma()
+				}
+				in.Delim(']')
+			}
+		default:
+			in.SkipRecursive()
+		}
+		in.WantComma()
+	}
+	in.Delim('}')
+	if isTopLevel {
+		in.Consumed()
+	}
+}
+func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(out *jwriter.Writer, in PropertyRequesterStatsResponse) {
+	out.RawByte('{')
+	first := true
+	_ = first
+	{
+		const prefix string = ",\"requesters\":"
+		out.RawString(prefix[1:])
+		if in.Requesters == nil && (out.Flags&jwriter.NilSliceAsEmpty) == 0 {
+			out.RawString("null")
+		} else {
+			out.RawByte('[')
+			for v26, v27 := range in.Requesters {
+				if v26 > 0 {
+					out.RawByte(',')
+				}
+				easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(out, v27)
+			}
+			out.RawByte(']')
+		}
+	}
+	out.RawByte('}')
+}
+
+// MarshalJSON supports json.Marshaler interface
+func (v PropertyRequesterStatsResponse) MarshalJSON() ([]byte, error) {
+	w := jwriter.Writer{}
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(&w, v)
+	return w.Buffer.BuildBytes(), w.Error
+}
+
+// MarshalEasyJSON supports easyjson.Marshaler interface
+func (v PropertyRequesterStatsResponse) MarshalEasyJSON(w *jwriter.Writer) {
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(w, v)
+}
+
+// UnmarshalJSON supports json.Unmarshaler interface
+func (v *PropertyRequesterStatsResponse) UnmarshalJSON(data []byte) error {
+	r := jlexer.Lexer{Data: data}
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(&r, v)
+	return r.Error()
+}
+
+// UnmarshalEasyJSON supports easyjson.Unmarshaler interface
+func (v *PropertyRequesterStatsResponse) UnmarshalEasyJSON(l *jlexer.Lexer) {
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(l, v)
+}
+func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(in *jlexer.Lexer, out *common.RequesterStat) {
+	isTopLevel := in.IsStart()
+	if in.IsNull() {
+		if isTopLevel {
+			in.Consumed()
+		}
+		in.Skip()
+		return
+	}
+	in.Delim('{')
+	for !in.IsDelim('}') {
+		key := in.UnsafeFieldName(false)
+		in.WantColon()
+		switch key {
+		case "os":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.OS = string(in.String())
+			}
+		case "browser":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Browser = string(in.String())
+			}
+		case "browserMajor":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.BrowserMajor = uint16(in.Uint16())
+			}
+		case "network":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Network = string(in.String())
+			}
+		case "issued":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Issued = uint64(in.Uint64())
+			}
+		case "attempted":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Attempted = uint64(in.Uint64())
+			}
+		case "verified":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Verified = uint64(in.Uint64())
+			}
+		case "failed":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.Failed = uint64(in.Uint64())
+			}
+		case "peakShare":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.PeakShare = float64(in.Float64())
+			}
+		case "peakMetric":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.PeakMetric = string(in.String())
+			}
+		default:
+			in.SkipRecursive()
+		}
+		in.WantComma()
+	}
+	in.Delim('}')
+	if isTopLevel {
+		in.Consumed()
+	}
+}
+func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(out *jwriter.Writer, in common.RequesterStat) {
+	out.RawByte('{')
+	first := true
+	_ = first
+	if in.OS != "" {
+		const prefix string = ",\"os\":"
+		first = false
+		out.RawString(prefix[1:])
+		out.String(string(in.OS))
+	}
+	if in.Browser != "" {
+		const prefix string = ",\"browser\":"
+		if first {
+			first = false
+			out.RawString(prefix[1:])
+		} else {
+			out.RawString(prefix)
+		}
+		out.String(string(in.Browser))
+	}
+	if in.BrowserMajor != 0 {
+		const prefix string = ",\"browserMajor\":"
+		if first {
+			first = false
+			out.RawString(prefix[1:])
+		} else {
+			out.RawString(prefix)
+		}
+		out.Uint16(uint16(in.BrowserMajor))
+	}
+	if in.Network != "" {
+		const prefix string = ",\"network\":"
+		if first {
+			first = false
+			out.RawString(prefix[1:])
+		} else {
+			out.RawString(prefix)
+		}
+		out.String(string(in.Network))
+	}
+	{
+		const prefix string = ",\"issued\":"
+		if first {
+			first = false
+			out.RawString(prefix[1:])
+		} else {
+			out.RawString(prefix)
+		}
+		out.Uint64(uint64(in.Issued))
+	}
+	{
+		const prefix string = ",\"attempted\":"
+		out.RawString(prefix)
+		out.Uint64(uint64(in.Attempted))
+	}
+	{
+		const prefix string = ",\"verified\":"
+		out.RawString(prefix)
+		out.Uint64(uint64(in.Verified))
+	}
+	{
+		const prefix string = ",\"failed\":"
+		out.RawString(prefix)
+		out.Uint64(uint64(in.Failed))
+	}
+	{
+		const prefix string = ",\"peakShare\":"
+		out.RawString(prefix)
+		out.Float64(float64(in.PeakShare))
+	}
+	{
+		const prefix string = ",\"peakMetric\":"
+		out.RawString(prefix)
+		out.String(string(in.PeakMetric))
+	}
+	out.RawByte('}')
+}
+func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(in *jlexer.Lexer, out *FormStatsResponse) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -807,21 +1061,21 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(in *j
 					out.Success = (out.Success)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v25 *PropertyStatsPoint
+					var v28 *PropertyStatsPoint
 					if in.IsNull() {
 						in.Skip()
-						v25 = nil
+						v28 = nil
 					} else {
-						if v25 == nil {
-							v25 = new(PropertyStatsPoint)
+						if v28 == nil {
+							v28 = new(PropertyStatsPoint)
 						}
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(*v25).UnmarshalEasyJSON(in)
+							(*v28).UnmarshalEasyJSON(in)
 						}
 					}
-					out.Success = append(out.Success, v25)
+					out.Success = append(out.Success, v28)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -842,21 +1096,21 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(in *j
 					out.Failure = (out.Failure)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v26 *PropertyStatsPoint
+					var v29 *PropertyStatsPoint
 					if in.IsNull() {
 						in.Skip()
-						v26 = nil
+						v29 = nil
 					} else {
-						if v26 == nil {
-							v26 = new(PropertyStatsPoint)
+						if v29 == nil {
+							v29 = new(PropertyStatsPoint)
 						}
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(*v26).UnmarshalEasyJSON(in)
+							(*v29).UnmarshalEasyJSON(in)
 						}
 					}
-					out.Failure = append(out.Failure, v26)
+					out.Failure = append(out.Failure, v29)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -871,7 +1125,7 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(in *j
 		in.Consumed()
 	}
 }
-func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(out *jwriter.Writer, in FormStatsResponse) {
+func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(out *jwriter.Writer, in FormStatsResponse) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -882,14 +1136,14 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(out *
 			out.RawString("null")
 		} else {
 			out.RawByte('[')
-			for v27, v28 := range in.Success {
-				if v27 > 0 {
+			for v30, v31 := range in.Success {
+				if v30 > 0 {
 					out.RawByte(',')
 				}
-				if v28 == nil {
+				if v31 == nil {
 					out.RawString("null")
 				} else {
-					(*v28).MarshalEasyJSON(out)
+					(*v31).MarshalEasyJSON(out)
 				}
 			}
 			out.RawByte(']')
@@ -902,14 +1156,14 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(out *
 			out.RawString("null")
 		} else {
 			out.RawByte('[')
-			for v29, v30 := range in.Failure {
-				if v29 > 0 {
+			for v32, v33 := range in.Failure {
+				if v32 > 0 {
 					out.RawByte(',')
 				}
-				if v30 == nil {
+				if v33 == nil {
 					out.RawString("null")
 				} else {
-					(*v30).MarshalEasyJSON(out)
+					(*v33).MarshalEasyJSON(out)
 				}
 			}
 			out.RawByte(']')
@@ -921,27 +1175,27 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(out *
 // MarshalJSON supports json.Marshaler interface
 func (v FormStatsResponse) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(&w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
 // MarshalEasyJSON supports easyjson.Marshaler interface
 func (v FormStatsResponse) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(w, v)
 }
 
 // UnmarshalJSON supports json.Unmarshaler interface
 func (v *FormStatsResponse) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(&r, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(&r, v)
 	return r.Error()
 }
 
 // UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *FormStatsResponse) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(l, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(l, v)
 }
-func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(in *jlexer.Lexer, out *AccountStatsSeries) {
+func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(in *jlexer.Lexer, out *AccountStatsSeries) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -977,7 +1231,7 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(in *j
 		in.Consumed()
 	}
 }
-func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(out *jwriter.Writer, in AccountStatsSeries) {
+func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(out *jwriter.Writer, in AccountStatsSeries) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -997,27 +1251,27 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(out *
 // MarshalJSON supports json.Marshaler interface
 func (v AccountStatsSeries) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(&w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
 // MarshalEasyJSON supports easyjson.Marshaler interface
 func (v AccountStatsSeries) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(w, v)
 }
 
 // UnmarshalJSON supports json.Unmarshaler interface
 func (v *AccountStatsSeries) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(&r, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(&r, v)
 	return r.Error()
 }
 
 // UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *AccountStatsSeries) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal6(l, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(l, v)
 }
-func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(in *jlexer.Lexer, out *AccountStatsResponse) {
+func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(in *jlexer.Lexer, out *AccountStatsResponse) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -1047,21 +1301,21 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(in *j
 					out.Series = (out.Series)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v31 *AccountStatsSeries
+					var v34 *AccountStatsSeries
 					if in.IsNull() {
 						in.Skip()
-						v31 = nil
+						v34 = nil
 					} else {
-						if v31 == nil {
-							v31 = new(AccountStatsSeries)
+						if v34 == nil {
+							v34 = new(AccountStatsSeries)
 						}
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(*v31).UnmarshalEasyJSON(in)
+							(*v34).UnmarshalEasyJSON(in)
 						}
 					}
-					out.Series = append(out.Series, v31)
+					out.Series = append(out.Series, v34)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -1082,21 +1336,21 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(in *j
 					out.Data = (out.Data)[:0]
 				}
 				for !in.IsDelim(']') {
-					var v32 *AccountStatsPoint
+					var v35 *AccountStatsPoint
 					if in.IsNull() {
 						in.Skip()
-						v32 = nil
+						v35 = nil
 					} else {
-						if v32 == nil {
-							v32 = new(AccountStatsPoint)
+						if v35 == nil {
+							v35 = new(AccountStatsPoint)
 						}
 						if in.IsNull() {
 							in.Skip()
 						} else {
-							(*v32).UnmarshalEasyJSON(in)
+							(*v35).UnmarshalEasyJSON(in)
 						}
 					}
-					out.Data = append(out.Data, v32)
+					out.Data = append(out.Data, v35)
 					in.WantComma()
 				}
 				in.Delim(']')
@@ -1111,7 +1365,7 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(in *j
 		in.Consumed()
 	}
 }
-func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(out *jwriter.Writer, in AccountStatsResponse) {
+func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(out *jwriter.Writer, in AccountStatsResponse) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -1122,14 +1376,14 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(out *
 			out.RawString("null")
 		} else {
 			out.RawByte('[')
-			for v33, v34 := range in.Series {
-				if v33 > 0 {
+			for v36, v37 := range in.Series {
+				if v36 > 0 {
 					out.RawByte(',')
 				}
-				if v34 == nil {
+				if v37 == nil {
 					out.RawString("null")
 				} else {
-					(*v34).MarshalEasyJSON(out)
+					(*v37).MarshalEasyJSON(out)
 				}
 			}
 			out.RawByte(']')
@@ -1142,14 +1396,14 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(out *
 			out.RawString("null")
 		} else {
 			out.RawByte('[')
-			for v35, v36 := range in.Data {
-				if v35 > 0 {
+			for v38, v39 := range in.Data {
+				if v38 > 0 {
 					out.RawByte(',')
 				}
-				if v36 == nil {
+				if v39 == nil {
 					out.RawString("null")
 				} else {
-					(*v36).MarshalEasyJSON(out)
+					(*v39).MarshalEasyJSON(out)
 				}
 			}
 			out.RawByte(']')
@@ -1161,27 +1415,27 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(out *
 // MarshalJSON supports json.Marshaler interface
 func (v AccountStatsResponse) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(&w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
 // MarshalEasyJSON supports easyjson.Marshaler interface
 func (v AccountStatsResponse) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(w, v)
 }
 
 // UnmarshalJSON supports json.Unmarshaler interface
 func (v *AccountStatsResponse) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(&r, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(&r, v)
 	return r.Error()
 }
 
 // UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *AccountStatsResponse) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal7(l, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(l, v)
 }
-func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(in *jlexer.Lexer, out *AccountStatsRawPoint) {
+func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(in *jlexer.Lexer, out *AccountStatsRawPoint) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -1223,7 +1477,7 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(in *j
 		in.Consumed()
 	}
 }
-func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(out *jwriter.Writer, in AccountStatsRawPoint) {
+func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(out *jwriter.Writer, in AccountStatsRawPoint) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -1248,27 +1502,27 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(out *
 // MarshalJSON supports json.Marshaler interface
 func (v AccountStatsRawPoint) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(&w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
 // MarshalEasyJSON supports easyjson.Marshaler interface
 func (v AccountStatsRawPoint) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(w, v)
 }
 
 // UnmarshalJSON supports json.Unmarshaler interface
 func (v *AccountStatsRawPoint) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(&r, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(&r, v)
 	return r.Error()
 }
 
 // UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *AccountStatsRawPoint) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal8(l, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(l, v)
 }
-func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(in *jlexer.Lexer, out *AccountStatsPoint) {
+func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal10(in *jlexer.Lexer, out *AccountStatsPoint) {
 	isTopLevel := in.IsStart()
 	if in.IsNull() {
 		if isTopLevel {
@@ -1310,7 +1564,7 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(in *j
 		in.Consumed()
 	}
 }
-func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(out *jwriter.Writer, in AccountStatsPoint) {
+func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal10(out *jwriter.Writer, in AccountStatsPoint) {
 	out.RawByte('{')
 	first := true
 	_ = first
@@ -1335,23 +1589,23 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(out *
 // MarshalJSON supports json.Marshaler interface
 func (v AccountStatsPoint) MarshalJSON() ([]byte, error) {
 	w := jwriter.Writer{}
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(&w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal10(&w, v)
 	return w.Buffer.BuildBytes(), w.Error
 }
 
 // MarshalEasyJSON supports easyjson.Marshaler interface
 func (v AccountStatsPoint) MarshalEasyJSON(w *jwriter.Writer) {
-	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(w, v)
+	easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal10(w, v)
 }
 
 // UnmarshalJSON supports json.Unmarshaler interface
 func (v *AccountStatsPoint) UnmarshalJSON(data []byte) error {
 	r := jlexer.Lexer{Data: data}
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(&r, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal10(&r, v)
 	return r.Error()
 }
 
 // UnmarshalEasyJSON supports easyjson.Unmarshaler interface
 func (v *AccountStatsPoint) UnmarshalEasyJSON(l *jlexer.Lexer) {
-	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal9(l, v)
+	easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal10(l, v)
 }

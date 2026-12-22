@@ -45,6 +45,19 @@ type PropertyUserAgentStats struct {
 	Devices  []UserAgentCount `json:"devices"`
 }
 
+type RequesterStat struct {
+	OS           string  `json:"os,omitempty"`
+	Browser      string  `json:"browser,omitempty"`
+	BrowserMajor uint16  `json:"browserMajor,omitempty"`
+	Network      string  `json:"network,omitempty"`
+	Issued       uint64  `json:"issued"`
+	Attempted    uint64  `json:"attempted"`
+	Verified     uint64  `json:"verified"`
+	Failed       uint64  `json:"failed"`
+	PeakShare    float64 `json:"peakShare"`
+	PeakMetric   string  `json:"peakMetric"`
+}
+
 type OrgPropertyTimePeriodStat struct {
 	PropertyID    int32
 	Timestamp     time.Time

@@ -58,6 +58,29 @@
             .style('width', entry => `${100 * share(entry)}%`);
     }
 
+    async function fetchPropertyStats(url, period, maxRetries = 3, baseDelay = 1000) {
+        const allowedPeriods = ['24h', '7d', '30d', '1y'];
+        const encodedPeriod = encodeURIComponent(allowedPeriods.includes(period) ? period : '24h');
+        try {
+            for (let attempt = 1; attempt <= maxRetries; attempt++) {
+                const response = await fetch(url + '/' + encodedPeriod);
+                if (response.ok) {
+                    return await response.json();
+                }
+                if (response.status === 429 || response.status === 503) {
+                    const retryDelay = baseDelay * Math.pow(2, attempt - 1);
+                    await new Promise(resolve => setTimeout(resolve, retryDelay));
+                    continue;
+                }
+                const errorText = await response.text();
+                throw new Error(`Request failed (${response.status}): ${errorText || response.statusText}`);
+            }
+        } catch (error) {
+            console.error('Error fetching chart data:', error);
+        }
+        return null;
+    }
+
     function chartComponent() {
         // Declare 'chart' with 'let' to prevent it from being reactive in Alpine.js. 
         let chart;
@@ -332,33 +355,6 @@
             init() {
                 return this.updateChart();
             },
-            async fetchChartData(url, period, maxRetries = 3, baseDelay = 1000) {
-                const allowedPeriods = ['24h', '7d', '30d', '1y'];
-                const fallbackPeriod = '24h';
-                const normalizedPeriod = allowedPeriods.includes(period) ? period : fallbackPeriod;
-                const encodedPeriod = encodeURIComponent(normalizedPeriod);
-
-                try {
-                    for (let attempt = 1; attempt <= maxRetries; attempt++) {
-                        const response = await fetch(url + '/' + encodedPeriod);
-                        if (response.ok) {
-                            return await response.json();
-                        }
-
-                        if (response.status === 429 || response.status === 503) {
-                            const retryDelay = baseDelay * Math.pow(2, attempt - 1);
-                            await new Promise(resolve => setTimeout(resolve, retryDelay));
-                            continue;
-                        }
-
-                        const errorText = await response.text();
-                        throw new Error(`Request failed (${response.status}): ${errorText || response.statusText}`);
-                    }
-                } catch (error) {
-                    console.error('Error fetching chart data:', error);
-                }
-                return null;
-            },
             async updateChart() {
                 const period = this.period;
                 this.isLoading = true;
@@ -366,10 +362,10 @@
                 this.hasMainChartData = false;
 
                 // Start the main request first. Its response determines whether to show breakdown results.
-                const requests = this.fetchChartData(this.$refs.chart.dataset.statsUrl, period)
+                const requests = fetchPropertyStats(this.$refs.chart.dataset.statsUrl, period)
                     .then(data => this.renderRequestsChart(data, period))
                     .finally(() => { this.isLoading = false; });
-                const breakdown = this.fetchChartData(this.$refs.breakdown.dataset.statsUrl, period)
+                const breakdown = fetchPropertyStats(this.$refs.breakdown.dataset.statsUrl, period)
                     .then(async data => {
                         await requests;
                         if (this.hasMainChartData) this.renderBreakdownCharts(data);
@@ -409,6 +405,32 @@
                 }
             }
         }
+    }
+
+    function requesterComponent() {
+        return {
+            rows: [],
+            period: '24h',
+            isLoading: false,
+            error: false,
+            metrics: { issued: 'requests', attempted: 'attempts', verified: 'verifications', failed: 'failures' },
+            percent: new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 }).format,
+            requesterName(row) {
+                const version = row.browserMajor ? ` ${row.browserMajor}` : '';
+                return row.network || `${row.browser || 'Unknown browser'}${version} on ${row.os || 'Unknown OS'}`;
+            },
+            init() {
+                return this.load(this.period);
+            },
+            async load(period) {
+                this.period = period;
+                this.isLoading = true;
+                const data = await fetchPropertyStats(this.$root.dataset.statsUrl, period);
+                this.rows = data?.requesters || [];
+                this.error = !data;
+                this.isLoading = false;
+            },
+        };
     }
 
     function ruleChartComponent() {

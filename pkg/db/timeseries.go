@@ -2,11 +2,16 @@ package db
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1284,7 +1289,7 @@ func (ts *TimeSeriesDB) RetrievePropertyStatsByPeriod(ctx context.Context, orgID
 	return results, nil
 }
 
-func propertyUserAgentStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
+func propertyPuzzleStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
 	day := now.UTC().Truncate(24 * time.Hour)
 	switch period {
 	case common.TimePeriodToday:
@@ -1329,7 +1334,7 @@ func (ts *TimeSeriesDB) RetrievePropertyUserAgentStats(ctx context.Context, orgI
 	if !ts.IsAvailable() {
 		return nil, ErrMaintenance
 	}
-	from, err := propertyUserAgentStatsStart(time.Now(), period)
+	from, err := propertyPuzzleStatsStart(time.Now(), period)
 	if err != nil {
 		return nil, err
 	}
@@ -1410,6 +1415,134 @@ GROUP BY ua.1 AS dimension, name`, PuzzleStatsUserAgentDailyTable, PuzzleStatsOu
 	const cacheTTL = 5 * time.Minute
 	_ = ts.Cache.SetEx(ctx, cacheKey, stats, cacheTTL, statsRefresh)
 	return stats, nil
+}
+
+func requesterNetwork(family uint8, prefix uint64) string {
+	switch family {
+	case 4:
+		return netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(prefix >> 8), byte(prefix)}), 16).String()
+	case 6:
+		var addr [16]byte
+		binary.BigEndian.PutUint32(addr[:], uint32(prefix))
+		return netip.PrefixFrom(netip.AddrFrom16(addr), 32).String()
+	default:
+		return ""
+	}
+}
+
+func requesterStatsRange(period common.TimePeriod) (time.Time, time.Time, error) {
+	if period != common.TimePeriodToday && period != common.TimePeriodWeek {
+		return time.Time{}, time.Time{}, ErrUnsupportedPeriod
+	}
+	until := time.Now().UTC().Truncate(24 * time.Hour)
+	from, err := propertyPuzzleStatsStart(until, period)
+	return from, until, err
+}
+
+// A completed UTC day can still be awaiting finalization. Prefer recent outcomes for
+// the entire day during publication, counting each issued puzzle only once.
+const propertyRequesterStatsQuery = `WITH sources AS
+(
+    SELECT expires_on, (os, browser, browser_major, 0, 0) AS requester,
+           issued_puzzles, attempted_puzzles, successful_puzzles, 0 AS recent
+    FROM privatecaptcha.puzzle_stats_user_agent_daily
+    WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
+        AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
+    UNION ALL
+    SELECT expires_on, ('', '', 0, ip_family, ip_prefix),
+           issued_puzzles, attempted_puzzles, successful_puzzles, 0
+    FROM privatecaptcha.puzzle_stats_ip_daily
+    WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
+        AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32} AND ip_family IN (4, 6)
+    UNION ALL
+    WITH (os, browser, major, 0, 0) AS agent, ('', '', 0, family, prefix) AS ip
+    SELECT expires_on, requester, count(), countIf(notEmpty(statuses)), countIf(has(statuses, 0)), 1
+    FROM
+    (
+        SELECT expires_on, maxMerge(os) AS os, maxMerge(browser) AS browser, maxMerge(browser_major) AS major,
+               maxMerge(ip_family) AS family, maxMerge(ip_prefix) AS prefix, sumMapMerge(status_counts).1 AS statuses
+        FROM privatecaptcha.puzzle_outcomes_recent
+        WHERE expires_on >= {from:Date} AND expires_on < {until:Date} AND property_id = {property_id:UInt32}
+        GROUP BY expires_on, puzzle_id
+        HAVING maxMerge(issued) = 1 AND argMaxMerge(org_id) = {org_id:UInt32}
+    )
+    ARRAY JOIN if(family IN (4, 6), [agent, ip], [agent]) AS requester
+    GROUP BY expires_on, requester
+), counts AS
+(
+    SELECT requester.1 AS os, requester.2 AS browser, requester.3 AS major, requester.4 AS family,
+           bitShiftRight(requester.5, if(family = 4, 8, 16)) AS network,
+           sum(issued_puzzles) AS issued, sum(attempted_puzzles) AS attempted,
+           sum(successful_puzzles) AS verified, attempted - verified AS failed
+    FROM (SELECT *, max(recent) OVER (PARTITION BY expires_on) AS preferred FROM sources)
+    WHERE recent = preferred
+    GROUP BY os, browser, major, family, network
+    HAVING issued > 0
+)
+SELECT os, browser, major, family, network, issued, attempted, verified, failed,
+       [issued / sum(issued) OVER category, attempted / greatest(sum(attempted) OVER category, 1),
+        verified / greatest(sum(verified) OVER category, 1), failed / greatest(sum(failed) OVER category, 1)] AS shares
+FROM counts
+WINDOW category AS (PARTITION BY family != 0)
+ORDER BY family != 0, arrayMax(shares) DESC, issued DESC, os, browser, major, family, network
+LIMIT 5 BY family != 0
+SETTINGS use_query_cache = true, query_cache_tag = 'property_requester_stats'`
+
+func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
+	if !ts.IsAvailable() {
+		return nil, ErrMaintenance
+	}
+	from, until, err := requesterStatsRange(period)
+	if err != nil {
+		return nil, err
+	}
+	key := StringCacheKey(propertyRequesterStatsCacheKeyPrefix, fmt.Sprintf("%d/%d/%s/%s", orgID, propertyID, period, puzzleStatsDate(until)))
+	if ts.Cache != nil {
+		data, err := ts.Cache.Get(ctx, key)
+		if stats, ok := data.([]common.RequesterStat); err == nil && ok {
+			return stats, nil
+		}
+	}
+
+	rows, err := ts.Clickhouse.QueryContext(ctx, propertyRequesterStatsQuery,
+		clickhouse.Named("org_id", uint32(orgID)),
+		clickhouse.Named("property_id", uint32(propertyID)),
+		clickhouse.Named("from", puzzleStatsDate(from)),
+		clickhouse.Named("until", puzzleStatsDate(until)))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	stats := make([]common.RequesterStat, 0, 10)
+	for rows.Next() {
+		var row common.RequesterStat
+		var family uint8
+		var network uint64
+		var shares []float64
+		if err := rows.Scan(&row.OS, &row.Browser, &row.BrowserMajor, &family, &network,
+			&row.Issued, &row.Attempted, &row.Verified, &row.Failed, &shares); err != nil {
+			return nil, err
+		}
+		row.Network = requesterNetwork(family, network)
+		setPeakShare(&row, shares)
+		stats = append(stats, row)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if ts.Cache != nil {
+		_ = ts.Cache.SetEx(ctx, key, stats, 5*time.Minute, statsRefresh)
+	}
+	return stats, nil
+}
+
+func setPeakShare(row *common.RequesterStat, shares []float64) {
+	for i, metric := range []string{"issued", "attempted", "verified", "failed"} {
+		if shares[i] > row.PeakShare {
+			row.PeakShare = shares[i]
+			row.PeakMetric = metric
+		}
+	}
 }
 
 func (ts *TimeSeriesDB) RetrieveFormStatsByPeriod(ctx context.Context, orgID, formID int32, period common.TimePeriod) ([]*common.FormSubmitStat, error) {
@@ -1856,7 +1989,7 @@ func (m *MemoryTimeSeries) WriteVerifyLogBatch(ctx context.Context, records []*c
 }
 
 func (m *MemoryTimeSeries) RetrievePropertyUserAgentStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) (*common.PropertyUserAgentStats, error) {
-	from, err := propertyUserAgentStatsStart(time.Now(), period)
+	from, err := propertyPuzzleStatsStart(time.Now(), period)
 	if err != nil {
 		return nil, err
 	}
@@ -1884,6 +2017,122 @@ func (m *MemoryTimeSeries) RetrievePropertyUserAgentStats(ctx context.Context, o
 		OSes:     topUserAgents(oses),
 		Devices:  topUserAgents(devices),
 	}, nil
+}
+
+type requesterKey struct {
+	os, browser string
+	major       uint16
+	family      uint8
+	prefix      uint64
+}
+
+type requesterGroups map[requesterKey]*common.RequesterStat
+
+func (groups requesterGroups) add(key requesterKey, attempted, verified bool) {
+	row := groups[key]
+	if row == nil {
+		row = &common.RequesterStat{
+			OS:           key.os,
+			Browser:      key.browser,
+			BrowserMajor: key.major,
+			Network:      requesterNetwork(key.family, key.prefix),
+		}
+		groups[key] = row
+	}
+	row.Issued++
+	if attempted {
+		row.Attempted++
+	}
+	if verified {
+		row.Verified++
+	}
+	row.Failed = row.Attempted - row.Verified
+}
+
+func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
+	from, until, err := requesterStatsRange(period)
+	if err != nil {
+		return nil, err
+	}
+	inScope := func(org, property int32, expiresAt time.Time) bool {
+		return org == orgID && property == propertyID && !expiresAt.Before(from) && expiresAt.Before(until)
+	}
+	type puzzle struct {
+		id  uint64
+		day time.Time
+	}
+	puzzleKey := func(id uint64, expiresAt time.Time) puzzle {
+		return puzzle{
+			id:  id,
+			day: expiresAt.UTC().Truncate(24 * time.Hour),
+		}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	outcomes := make(map[puzzle]bool)
+	for _, v := range m.verifyLogs {
+		if inScope(v.OrgID, v.PropertyID, v.ExpiresAt) {
+			key := puzzleKey(v.PuzzleID, v.ExpiresAt)
+			outcomes[key] = outcomes[key] || v.Status == 0
+		}
+	}
+	seen := make(map[puzzle]bool)
+	agents, networks := make(requesterGroups), make(requesterGroups)
+	for _, r := range m.accessLogs {
+		if r.PuzzleID == 0 || !inScope(r.OrgID, r.PropertyID, r.ExpiresAt) {
+			continue
+		}
+		key := puzzleKey(r.PuzzleID, r.ExpiresAt)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		verified, attempted := outcomes[key]
+		agents.add(requesterKey{
+			os:      r.OS,
+			browser: r.Browser,
+			major:   r.BrowserMajor,
+		}, attempted, verified)
+		if r.IPFamily == 4 || r.IPFamily == 6 {
+			shift := 16
+			if r.IPFamily == 4 {
+				shift = 8
+			}
+			networks.add(requesterKey{
+				family: r.IPFamily,
+				prefix: r.IPPrefix >> shift,
+			}, attempted, verified)
+		}
+	}
+	return append(agents.top(), networks.top()...), nil
+}
+
+func (groups requesterGroups) top() []common.RequesterStat {
+	var total common.RequesterStat
+	for _, row := range groups {
+		total.Issued += row.Issued
+		total.Attempted += row.Attempted
+		total.Verified += row.Verified
+		total.Failed += row.Failed
+	}
+	for _, row := range groups {
+		setPeakShare(row, []float64{
+			float64(row.Issued) / float64(total.Issued),
+			float64(row.Attempted) / float64(max(1, total.Attempted)),
+			float64(row.Verified) / float64(max(1, total.Verified)),
+			float64(row.Failed) / float64(max(1, total.Failed)),
+		})
+	}
+	keys := slices.SortedFunc(maps.Keys(groups), func(a, b requesterKey) int {
+		return cmp.Or(cmp.Compare(groups[b].PeakShare, groups[a].PeakShare), cmp.Compare(groups[b].Issued, groups[a].Issued),
+			cmp.Compare(a.os, b.os), cmp.Compare(a.browser, b.browser), cmp.Compare(a.major, b.major),
+			cmp.Compare(a.family, b.family), cmp.Compare(a.prefix, b.prefix))
+	})
+	rows := make([]common.RequesterStat, min(5, len(keys)))
+	for i := range rows {
+		rows[i] = *groups[keys[i]]
+	}
+	return rows
 }
 
 func (m *MemoryTimeSeries) WriteFormSubmitBatch(ctx context.Context, records []*common.FormSubmitRecord) error {

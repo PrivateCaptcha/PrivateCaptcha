@@ -1363,6 +1363,102 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 	})
 }
 
+func TestGetPropertyRequesterStats(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	ts, ok := timeSeries.(*db.TimeSeriesDB)
+	if !ok {
+		t.Skip("requires ClickHouse")
+	}
+	ctx := t.Context()
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	property, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(user.ID, "example.com"), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(mux)
+	cookie, err := portal_tests.AuthenticateSuite(ctx, user.Email, mux, server.XSRF, server.Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(period string, status int) []common.RequesterStat {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/requesterstats/%s",
+			server.IDHasher.Encrypt(int(org.ID)), server.IDHasher.Encrypt(int(property.ID)), period), nil)
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s: got status %d, want %d", period, w.Code, status)
+		}
+		var data PropertyRequesterStatsResponse
+		if status == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.Requesters == nil {
+				t.Fatalf("invalid requester response: %s (%v)", w.Body, err)
+			}
+		}
+		return data.Requesters
+	}
+	fetch("30d", http.StatusBadRequest)
+	fetch("invalid", http.StatusBadRequest)
+
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	insert := func(days int, orgID, propID int32, version, family, prefix, issued, attempted, verified int) {
+		t.Helper()
+		_, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_stats_finalized
+			(expires_on, user_id, org_id, property_id, os, browser, browser_major, ip_family, ip_prefix,
+			 issued_puzzles, attempted_puzzles, successful_puzzles)
+			VALUES (?, ?, ?, ?, 'Linux', 'Firefox', ?, ?, ?, ?, ?, ?)`,
+			today.AddDate(0, 0, -days).Format(time.DateOnly), user.ID, orgID, propID, version, family, prefix, issued, attempted, verified)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(0, org.ID, property.ID, 1, 4, 1, 1000, 0, 0)
+	insert(8, org.ID, property.ID, 1, 4, 1, 1000, 0, 0)
+	insert(1, org.ID+1, property.ID, 1, 4, 1, 1000, 0, 0)
+	insert(1, org.ID, property.ID+1, 1, 4, 1, 1000, 0, 0)
+	insert(1, org.ID, property.ID, 120, 4, 0xc00002, 10, 5, 5)
+	insert(1, org.ID, property.ID, 120, 4, 0xc00003, 10, 0, 0)
+	insert(1, org.ID, property.ID, 121, 6, 0x20010db8abcd, 2, 2, 0)
+	rows := fetch("24h", http.StatusOK)
+	if len(rows) != 4 || rows[0].OS != "Linux" || rows[0].Browser != "Firefox" || rows[0].BrowserMajor != 120 ||
+		rows[0].Issued != 20 || rows[0].Attempted != 5 || rows[0].Verified != 5 || rows[1].Failed != 2 ||
+		rows[2].Network != "192.0.0.0/16" || rows[2].Issued != 20 || rows[3].Network != "2001:db8::/32" {
+		t.Fatalf("unexpected daily requesters: %+v", rows)
+	}
+	for i := range 6 {
+		insert(7, org.ID, property.ID, i+1, 4, 0xa0000+i*256, 100, 50, 50)
+	}
+	// A puzzle with several verification attempts is still present while its day is published.
+	insert(2, org.ID, property.ID, 120, 4, 0xc00002, 1, 1, 1)
+	if _, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_outcomes_recent
+		SELECT toDate(?), toUInt32(?), toUInt64(42), argMaxState(toUInt32(?), toUInt8(1)),
+			argMaxState(toUInt32(?), toUInt8(1)), maxState(toUInt64(0)), maxState(toUInt8(4)), maxState(toUInt64(0xc00002)),
+			maxState('Firefox'), maxState(toUInt16(120)), maxState('Linux'), maxState('Desktop'), maxState(toUInt8(1)),
+			sumMapState([toUInt8(0), toUInt8(1)], [toUInt64(1), toUInt64(2)])`,
+		today.AddDate(0, 0, -2).Format(time.DateOnly), property.ID, user.ID, org.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows = fetch("7d", http.StatusOK)
+	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].PeakMetric != "failed" || rows[0].PeakShare != 1 ||
+		rows[1].PeakShare != 50.0/306 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].PeakShare != 50.0/306 {
+		t.Fatalf("unexpected weekly requesters: %+v", rows)
+	}
+	insert(3, org.ID, property.ID, 99, 4, 1, 1000, 0, 0)
+	if err := ts.DropCache(ctx, "property_requester_stats"); err != nil {
+		t.Fatal(err)
+	}
+	if cached := fetch("7d", http.StatusOK); !slices.Equal(cached, rows) {
+		t.Fatalf("expected cached requesters, got %+v", cached)
+	}
+}
+
 func TestGetPropertyRuleStats(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")

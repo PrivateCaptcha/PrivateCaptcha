@@ -764,6 +764,31 @@ func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Reques
 	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
 }
 
+func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Request) {
+	switch r.PathValue(common.ParamPeriod) {
+	case PeriodEndpointToday, PeriodEndpointWeek:
+	default:
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
+	property, period := s.propertyStatsScope(w, r)
+	if property == nil {
+		return
+	}
+	ctx := r.Context()
+	rows, err := s.TimeSeries.RetrievePropertyRequesterStats(ctx, property.OrgID.Int32, property.ID, period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve property requester stats", "propertyID", property.ID, common.ErrAttr(err))
+		status := http.StatusInternalServerError
+		if errors.Is(err, db.ErrMaintenance) {
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, http.StatusText(status), status)
+		return
+	}
+	common.SendJSONResponse(ctx, w, PropertyRequesterStatsResponse{Requesters: rows}, common.NoCacheHeaders)
+}
+
 func (s *Server) getOrgProperty(w http.ResponseWriter, r *http.Request) (*propertyDashboardRenderContext, *dbgen.Property, error) {
 	ctx := r.Context()
 

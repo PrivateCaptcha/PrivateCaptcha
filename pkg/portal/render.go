@@ -132,6 +132,7 @@ type RenderConstants struct {
 	RulesEndpoint                   string
 	RuleStatsEndpoint               string
 	UserAgentStatsEndpoint          string
+	RequesterStatsEndpoint          string
 	Terminal                        string
 	NotificationsEndpoint           string
 	WeeklyReport                    string
@@ -272,6 +273,7 @@ func NewRenderConstants() *RenderConstants {
 		RulesEndpoint:                   common.RulesEndpoint,
 		RuleStatsEndpoint:               common.RuleStatsEndpoint,
 		UserAgentStatsEndpoint:          common.UserAgentStatsEndpoint,
+		RequesterStatsEndpoint:          common.RequesterStatsEndpoint,
 		Terminal:                        common.ParamTerminal,
 		NotificationsEndpoint:           common.NotificationsEndpoint,
 		WeeklyReport:                    common.ParamWeeklyReport,

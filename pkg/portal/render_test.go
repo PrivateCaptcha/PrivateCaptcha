@@ -905,6 +905,16 @@ func TestRenderHTML(t *testing.T) {
 			matches:  []string{"Browsers", "Operating systems", "Devices"},
 		},
 		{
+			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "1", common.TabEndpoint, common.ReportsEndpoint},
+			template: propertyDashboardReportsTemplate,
+			model: &propertyDashboardRenderContext{
+				Property: stubProperty("Foo", "123"),
+				Org:      stubOrg("123"),
+			},
+			selector: `[x-data="requesterComponent()"][data-stats-url="/org/123/property/1/requesterstats"] button.pc-period-filter`,
+			matches:  []string{"7 Days", "24 Hours"},
+		},
+		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.IntegrationsEndpoint, "snippet-controls"},
 			template: propertyDashboardIntegrationsTemplate,
 			model:    integrationModel,

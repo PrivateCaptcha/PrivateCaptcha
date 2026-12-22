@@ -284,6 +284,39 @@ func stubPropertyUserAgentStatsHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func stubPropertyRequesterStatsHandler(w http.ResponseWriter, r *http.Request) {
+	rows := []common.RequesterStat{}
+	if !previewWithoutData(r) {
+		days := uint64(1)
+		if r.PathValue(common.ParamPeriod) == portal.PeriodEndpointWeek {
+			days = 7
+		}
+		rows = []common.RequesterStat{
+			{
+				Browser:      "Firefox",
+				BrowserMajor: 145,
+				OS:           "Linux",
+				Issued:       320 * days,
+				Attempted:    240 * days,
+				Verified:     210 * days,
+				Failed:       30 * days,
+				PeakShare:    0.6,
+				PeakMetric:   "failed",
+			},
+			{
+				Network:    "2001:db8::/32",
+				Issued:     125 * days,
+				Attempted:  110 * days,
+				Verified:   96 * days,
+				Failed:     14 * days,
+				PeakShare:  0.28,
+				PeakMetric: "failed",
+			},
+		}
+	}
+	common.SendJSONResponse(r.Context(), w, portal.PropertyRequesterStatsResponse{Requesters: rows})
+}
+
 func stubOrgStatsHandler(w http.ResponseWriter, r *http.Request) {
 	now := time.Now().UTC()
 	points := 24
@@ -497,6 +530,11 @@ func main() {
 		common.PropertyEndpoint, common.ParamProperty,
 		common.UserAgentStatsEndpoint, common.ParamPeriod)
 	router.HandleFunc(userAgentStatsPattern, withStatsDelay(stubPropertyUserAgentStatsHandler))
+	requesterStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
+		common.OrgEndpoint, common.ParamOrg,
+		common.PropertyEndpoint, common.ParamProperty,
+		common.RequesterStatsEndpoint, common.ParamPeriod)
+	router.HandleFunc(requesterStatsPattern, withStatsDelay(stubPropertyRequesterStatsHandler))
 
 	formStatsPattern := fmt.Sprintf("/portal/%s/{%s}/%s/{%s}/%s/{%s}",
 		common.OrgEndpoint, common.ParamOrg,

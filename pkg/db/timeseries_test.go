@@ -17,11 +17,83 @@ func TestMemoryTimeSeriesPing(t *testing.T) {
 	}
 }
 
+func TestMemoryPropertyRequesterStats(t *testing.T) {
+	ts := NewMemoryTimeSeries()
+	ctx := t.Context()
+	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	for i := range 8 {
+		record := &common.AccessRecord{
+			OrgID:        10,
+			PropertyID:   20,
+			PuzzleID:     uint64(i + 1),
+			ExpiresAt:    yesterday,
+			OS:           "Linux",
+			Browser:      "Chrome",
+			BrowserMajor: uint16(i + 1),
+			IPFamily:     6,
+			IPPrefix:     0x20010db80000 + uint64(i),
+		}
+		if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{record, record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, status := range []int8{1, 0, 0} {
+		if err := ts.WriteVerifyLogBatch(ctx, []*common.VerifyRecord{{
+			OrgID:      10,
+			PropertyID: 20,
+			PuzzleID:   8,
+			ExpiresAt:  yesterday,
+			Status:     status,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := ts.RetrievePropertyRequesterStats(ctx, 10, 20, common.TimePeriodToday)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 6 || rows[0].BrowserMajor != 8 || rows[0].PeakShare != 1 || rows[1].BrowserMajor != 1 {
+		t.Fatalf("expected top five versions led by the only attempted puzzle, got %+v", rows)
+	}
+	network := rows[5]
+	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.Attempted != 1 || network.Verified != 1 || network.Failed != 0 {
+		t.Errorf("unexpected network: %+v", network)
+	}
+	if _, err := ts.RetrievePropertyRequesterStats(ctx, 10, 20, common.TimePeriodMonth); !errors.Is(err, ErrUnsupportedPeriod) {
+		t.Errorf("expected unsupported period, got %v", err)
+	}
+}
+
 func TestTimeSeriesDBPingNilClickhouse(t *testing.T) {
 	ts := NewTimeSeries(nil, nil)
 	err := ts.Ping(context.Background())
 	if !errors.Is(err, ErrClickHouseNotConfigured) {
 		t.Errorf("expected ErrClickHouseNotConfigured, got %v", err)
+	}
+}
+
+func TestRequesterNetworkTies(t *testing.T) {
+	ts := NewMemoryTimeSeries()
+	ctx := t.Context()
+	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	for i, prefix := range []uint64{0xc00002, 0x0a0001, 0x020001} {
+		if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
+			OrgID:      1,
+			PropertyID: 2,
+			PuzzleID:   uint64(i + 1),
+			ExpiresAt:  yesterday,
+			IPFamily:   4,
+			IPPrefix:   prefix,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := ts.RetrievePropertyRequesterStats(ctx, 1, 2, common.TimePeriodToday)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 4 || rows[0].Issued != 3 || rows[1].Network != "2.0.0.0/16" || rows[1].PeakMetric != "issued" {
+		t.Fatalf("expected tied networks in address order, got %+v", rows)
 	}
 }
 
