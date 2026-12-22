@@ -29,7 +29,7 @@ WITH domains AS (
 UPDATE backend.properties p SET domain_ascii = d.domain_ascii
 FROM domains d WHERE p.id = d.id AND p.domain_ascii IS NULL;
 
--- name: IsPropertyDomainAllowed :one
+-- name: CheckPropertyDomainAllowed :one
 WITH domain_owners AS (
     SELECT COALESCE(NULLIF(p.domain_ascii, ''), p.domain) AS hostname, p.org_owner_id
     FROM backend.properties p

@@ -20,6 +20,7 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/session"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -1949,6 +1950,52 @@ func (impl *BusinessStoreImpl) FindOrg(ctx context.Context, name string, user *d
 	}
 
 	return org, nil
+}
+
+// BackfillPropertyDomains processes at most limit batches. A zero limit runs until no rows remain.
+func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batchSize, limit int32) error {
+	if batchSize <= 0 || limit < 0 {
+		return ErrInvalidInput
+	}
+	if impl.querier == nil {
+		return ErrMaintenance
+	}
+
+	query := &dbgen.GetPropertyDomainsToNormalizeParams{BatchSize: batchSize}
+	var total, skipped int64
+	for i := int32(0); limit == 0 || i < limit; i++ {
+		batch, err := impl.querier.GetPropertyDomainsToNormalize(ctx, query)
+		if err != nil {
+			return err
+		}
+		if batch.BatchCount == 0 {
+			slog.InfoContext(ctx, "Property domain backfill complete", "processed", total, "skipped", skipped)
+			return nil
+		}
+		updates := &dbgen.BackfillPropertyDomainsParams{
+			Ids:     batch.Ids[:0],
+			Domains: batch.Domains[:0],
+		}
+		for i, domain := range batch.Domains {
+			ascii := propertyDomainOverride(ctx, domain)
+			if !ascii.Valid {
+				skipped++
+				continue
+			}
+			updates.Ids = append(updates.Ids, batch.Ids[i])
+			updates.Domains = append(updates.Domains, ascii.String)
+		}
+		if len(updates.Ids) > 0 {
+			if err := impl.querier.BackfillPropertyDomains(ctx, updates); err != nil {
+				return err
+			}
+		}
+		query.AfterID = batch.LastID
+		total += batch.BatchCount
+		slog.DebugContext(ctx, "Backfilled property domains", "lastID", batch.LastID, "processed", total)
+	}
+	slog.InfoContext(ctx, "Property domain backfill reached batch limit", "limit", limit, "processed", total, "skipped", skipped)
+	return nil
 }
 
 func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *dbgen.CreatePropertyParams, org *dbgen.Organization) (*dbgen.Property, *common.AuditLogEvent, error) {
@@ -4533,6 +4580,33 @@ func (impl *BusinessStoreImpl) ValidatePropertyName(ctx context.Context, name st
 	return common.StatusOK
 }
 
+// ConfigureServiceDomains is called at startup with the hosts of the API, portal and CDN.
+func (s *BusinessStore) ConfigureServiceDomains(ctx context.Context, hosts ...string) {
+	var roots []string
+	for _, host := range hosts {
+		if host == "" || common.IsIPAddress(host) {
+			continue
+		}
+		domain, _ := CanonicalPropertyDomain(ctx, host)
+		if root, err := publicsuffix.EffectiveTLDPlusOne(domain); err == nil {
+			domain = root
+		}
+		if domain != "" && !slices.Contains(roots, domain) {
+			roots = append(roots, domain)
+		}
+	}
+	s.defaultImpl.serviceDomains = roots
+}
+
+func (impl *BusinessStoreImpl) isServiceDomain(domain string) bool {
+	for _, root := range impl.serviceDomains {
+		if common.IsSubDomainOrDomain(domain, root) {
+			return true
+		}
+	}
+	return false
+}
+
 func (impl *BusinessStoreImpl) ValidatePropertyDomain(ctx context.Context, domain string, userID, orgID int32, isTrialing bool) common.StatusCode {
 	if domain == "" {
 		return common.StatusOK
@@ -4551,7 +4625,7 @@ func (impl *BusinessStoreImpl) ValidatePropertyDomain(ctx context.Context, domai
 	if impl.querier == nil {
 		return common.StatusFailure
 	}
-	allowed, err := impl.querier.IsPropertyDomainAllowed(ctx, &dbgen.IsPropertyDomainAllowedParams{
+	allowed, err := impl.querier.CheckPropertyDomainAllowed(ctx, &dbgen.CheckPropertyDomainAllowedParams{
 		Hostname:       hostname,
 		ParentDomains:  propertyParentDomains(hostname),
 		CreatorID:      userID,

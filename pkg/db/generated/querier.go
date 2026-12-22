@@ -13,6 +13,7 @@ import (
 type Querier interface {
 	AdvanceEmailChangeChallenge(ctx context.Context, arg *AdvanceEmailChangeChallengeParams) (*AdvanceEmailChangeChallengeRow, error)
 	BackfillPropertyDomains(ctx context.Context, arg *BackfillPropertyDomainsParams) error
+	CheckPropertyDomainAllowed(ctx context.Context, arg *CheckPropertyDomainAllowedParams) (bool, error)
 	// Atomically claim a pending task for execution. Increments processing_attempts
 	// as the claim token. Returns 0 rows if the task is already completed
 	// (processed_at IS NOT NULL) or has exhausted its attempts, so concurrent
@@ -121,7 +122,6 @@ type Querier interface {
 	InspectSessionChallenge(ctx context.Context, sessionID string) (*InspectSessionChallengeRow, error)
 	InviteEmailToOrg(ctx context.Context, arg *InviteEmailToOrgParams) (*OrganizationUser, error)
 	InviteUserToOrg(ctx context.Context, arg *InviteUserToOrgParams) (*OrganizationUser, error)
-	IsPropertyDomainAllowed(ctx context.Context, arg *IsPropertyDomainAllowedParams) (bool, error)
 	IssueEmailChangeChallenge(ctx context.Context, arg *IssueEmailChangeChallengeParams) (*Session, error)
 	IssueRegistrationChallenge(ctx context.Context, arg *IssueRegistrationChallengeParams) (*Session, error)
 	IssueSignInChallenge(ctx context.Context, arg *IssueSignInChallengeParams) (*Session, error)

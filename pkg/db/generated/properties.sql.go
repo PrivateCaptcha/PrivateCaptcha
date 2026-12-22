@@ -30,6 +30,61 @@ func (q *Queries) BackfillPropertyDomains(ctx context.Context, arg *BackfillProp
 	return err
 }
 
+const checkPropertyDomainAllowed = `-- name: CheckPropertyDomainAllowed :one
+WITH domain_owners AS (
+    SELECT COALESCE(NULLIF(p.domain_ascii, ''), p.domain) AS hostname, p.org_owner_id
+    FROM backend.properties p
+    JOIN backend.organizations o ON o.id = p.org_id
+    JOIN backend.users owner ON owner.id = p.org_owner_id
+    JOIN backend.subscriptions s ON s.id = owner.subscription_id
+    WHERE (COALESCE(NULLIF(p.domain_ascii, ''), p.domain) = $5::text
+           OR (p.allow_subdomains AND COALESCE(NULLIF(p.domain_ascii, ''), p.domain) = ANY($6::text[])))
+      AND p.deleted_at IS NULL AND o.deleted_at IS NULL
+      AND owner.deleted_at IS NULL AND owner.enabled
+      AND s.source = 'external' AND s.status = 'active'
+), related_owners AS (
+    SELECT o.user_id FROM backend.organizations o
+    JOIN backend.organization_users ou ON ou.org_id = o.id
+    JOIN backend.users creator ON creator.id = $4::int
+    WHERE o.deleted_at IS NULL
+      AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
+)
+SELECT CASE
+    WHEN $1::boolean THEN EXISTS (
+        SELECT 1 FROM backend.properties WHERE external_id = $2::uuid AND org_id = $3::int
+    )
+    ELSE NOT EXISTS (
+        -- Require a relationship for each protected domain, including matching parents.
+        SELECT 1 FROM domain_owners d
+        GROUP BY d.hostname
+        HAVING BOOL_OR(d.org_owner_id = $4::int OR d.org_owner_id IN (SELECT user_id FROM related_owners)) IS NOT TRUE
+    )
+END::boolean AS allowed
+`
+
+type CheckPropertyDomainAllowedParams struct {
+	PortalLoginID  pgtype.UUID `db:"portal_login_id" json:"portal_login_id"`
+	OrgID          int32       `db:"org_id" json:"org_id"`
+	CreatorID      int32       `db:"creator_id" json:"creator_id"`
+	Hostname       string      `db:"hostname" json:"hostname"`
+	ParentDomains  []string    `db:"parent_domains" json:"parent_domains"`
+	ReservedDomain bool        `db:"reserved_domain" json:"reserved_domain"`
+}
+
+func (q *Queries) CheckPropertyDomainAllowed(ctx context.Context, arg *CheckPropertyDomainAllowedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, checkPropertyDomainAllowed,
+		arg.ReservedDomain,
+		arg.PortalLoginID,
+		arg.OrgID,
+		arg.CreatorID,
+		arg.Hostname,
+		arg.ParentDomains,
+	)
+	var allowed bool
+	err := row.Scan(&allowed)
+	return allowed, err
+}
+
 const createProperty = `-- name: CreateProperty :one
 INSERT INTO backend.properties (name, org_id, creator_id, org_owner_id, domain, level, growth, validity_interval, allow_subdomains, allow_localhost, max_replay_count, challenge, edge_token_validity_interval, domain_ascii)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, COALESCE($12::backend.challenge_type, 'blake2b'::backend.challenge_type), $13::interval, $14)
@@ -750,61 +805,6 @@ func (q *Queries) GetUserPropertiesCount(ctx context.Context, orgOwnerID pgtype.
 	var count int64
 	err := row.Scan(&count)
 	return count, err
-}
-
-const isPropertyDomainAllowed = `-- name: IsPropertyDomainAllowed :one
-WITH domain_owners AS (
-    SELECT COALESCE(NULLIF(p.domain_ascii, ''), p.domain) AS hostname, p.org_owner_id
-    FROM backend.properties p
-    JOIN backend.organizations o ON o.id = p.org_id
-    JOIN backend.users owner ON owner.id = p.org_owner_id
-    JOIN backend.subscriptions s ON s.id = owner.subscription_id
-    WHERE (COALESCE(NULLIF(p.domain_ascii, ''), p.domain) = $5::text
-           OR (p.allow_subdomains AND COALESCE(NULLIF(p.domain_ascii, ''), p.domain) = ANY($6::text[])))
-      AND p.deleted_at IS NULL AND o.deleted_at IS NULL
-      AND owner.deleted_at IS NULL AND owner.enabled
-      AND s.source = 'external' AND s.status = 'active'
-), related_owners AS (
-    SELECT o.user_id FROM backend.organizations o
-    JOIN backend.organization_users ou ON ou.org_id = o.id
-    JOIN backend.users creator ON creator.id = $4::int
-    WHERE o.deleted_at IS NULL
-      AND (ou.user_id = creator.id OR (ou.user_id IS NULL AND LOWER(ou.email) = LOWER(creator.email)))
-)
-SELECT CASE
-    WHEN $1::boolean THEN EXISTS (
-        SELECT 1 FROM backend.properties WHERE external_id = $2::uuid AND org_id = $3::int
-    )
-    ELSE NOT EXISTS (
-        -- Require a relationship for each protected domain, including matching parents.
-        SELECT 1 FROM domain_owners d
-        GROUP BY d.hostname
-        HAVING BOOL_OR(d.org_owner_id = $4::int OR d.org_owner_id IN (SELECT user_id FROM related_owners)) IS NOT TRUE
-    )
-END::boolean AS allowed
-`
-
-type IsPropertyDomainAllowedParams struct {
-	PortalLoginID  pgtype.UUID `db:"portal_login_id" json:"portal_login_id"`
-	OrgID          int32       `db:"org_id" json:"org_id"`
-	CreatorID      int32       `db:"creator_id" json:"creator_id"`
-	Hostname       string      `db:"hostname" json:"hostname"`
-	ParentDomains  []string    `db:"parent_domains" json:"parent_domains"`
-	ReservedDomain bool        `db:"reserved_domain" json:"reserved_domain"`
-}
-
-func (q *Queries) IsPropertyDomainAllowed(ctx context.Context, arg *IsPropertyDomainAllowedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, isPropertyDomainAllowed,
-		arg.ReservedDomain,
-		arg.PortalLoginID,
-		arg.OrgID,
-		arg.CreatorID,
-		arg.Hostname,
-		arg.ParentDomains,
-	)
-	var allowed bool
-	err := row.Scan(&allowed)
-	return allowed, err
 }
 
 const moveProperty = `-- name: MoveProperty :one

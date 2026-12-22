@@ -17,7 +17,7 @@ func (s *QuerierStub) GetPropertyDomainsToNormalize(ctx context.Context, arg *db
 	return &dbgen.GetPropertyDomainsToNormalizeRow{}, s.Error
 }
 
-func (s *QuerierStub) IsPropertyDomainAllowed(ctx context.Context, arg *dbgen.IsPropertyDomainAllowedParams) (bool, error) {
+func (s *QuerierStub) CheckPropertyDomainAllowed(ctx context.Context, arg *dbgen.CheckPropertyDomainAllowedParams) (bool, error) {
 	return true, s.Error
 }
 
