@@ -2,11 +2,16 @@ package db
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1152,12 +1157,19 @@ func (ts *TimeSeriesDB) GetCachedPropertyStatsByPeriod(ctx context.Context, orgI
 	return ts.getCachedPropertyStats(ctx, orgID, propertyStatsCacheKey(propertyID, from.Format(time.DateTime)))
 }
 
+func logPropertyStatsCacheError(ctx context.Context, key CacheKey, err error) {
+	if err != nil && !errors.Is(err, ErrCacheMiss) && !errors.Is(err, ErrNegativeCacheHit) {
+		slog.ErrorContext(ctx, "Failed to read cached property stats", "propertyID", key.IntValue, "key", key, common.ErrAttr(err))
+	}
+}
+
 func (ts *TimeSeriesDB) getCachedPropertyStats(ctx context.Context, orgID int32, key CacheKey) ([]*common.TimePeriodStat, bool) {
 	if ts.Cache == nil {
 		return nil, false
 	}
 	data, err := ts.Cache.Get(ctx, key)
 	if err != nil {
+		logPropertyStatsCacheError(ctx, key, err)
 		return nil, false
 	}
 	stats, ok := data.(*cachedPropertyStats)
@@ -1275,16 +1287,18 @@ func (ts *TimeSeriesDB) RetrievePropertyStatsByPeriod(ctx context.Context, orgID
 	if cacheKey != nil && ts.Cache != nil {
 		const propertyStatsCacheTTL = 5 * time.Minute
 		// we have 5 min buffers for updates and we do NOT delete this cache item
-		_ = ts.Cache.SetEx(ctx, *cacheKey, &cachedPropertyStats{
+		if err := ts.Cache.SetEx(ctx, *cacheKey, &cachedPropertyStats{
 			OrgID:  orgID,
 			Points: results,
-		}, propertyStatsCacheTTL, statsRefresh)
+		}, propertyStatsCacheTTL, statsRefresh); err != nil {
+			slog.ErrorContext(ctx, "Failed to cache property stats", "propertyID", propertyID, common.ErrAttr(err))
+		}
 	}
 
 	return results, nil
 }
 
-func propertyUserAgentStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
+func propertyPuzzleStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
 	day := now.UTC().Truncate(24 * time.Hour)
 	switch period {
 	case common.TimePeriodToday:
@@ -1294,7 +1308,9 @@ func propertyUserAgentStatsStart(now time.Time, period common.TimePeriod) (time.
 	case common.TimePeriodMonth:
 		return day.AddDate(0, -1, 0), nil
 	case common.TimePeriodYear:
-		return day.AddDate(-1, 0, 0), nil
+		// ClickHouse deletes expired rows during merges. Start with the first day whose one-year TTL
+		// expires tomorrow or later. Subtract the year last because Feb 28 and 29 can expire together.
+		return day.AddDate(0, 0, 1).AddDate(-1, 0, 0), nil
 	default:
 		return time.Time{}, ErrUnsupportedPeriod
 	}
@@ -1329,58 +1345,63 @@ func (ts *TimeSeriesDB) RetrievePropertyUserAgentStats(ctx context.Context, orgI
 	if !ts.IsAvailable() {
 		return nil, ErrMaintenance
 	}
-	from, err := propertyUserAgentStatsStart(time.Now(), period)
+	from, err := propertyPuzzleStatsStart(time.Now(), period)
 	if err != nil {
+		slog.ErrorContext(ctx, "Invalid property user agent stats period", "propertyID", propertyID, "period", period, common.ErrAttr(err))
 		return nil, err
 	}
 	cacheKey := CacheKey{
 		Prefix:   propertyUserAgentStatsCacheKeyPrefix,
 		IntValue: propertyID,
-		StrValue: fmt.Sprintf("%d/%s", orgID, puzzleStatsDate(from)),
+		StrValue: fmt.Sprintf("v2/%d/%s", orgID, puzzleStatsDate(from)),
 	}
-	if data, needsRefresh, err := ts.Cache.GetWithRefresh(ctx, cacheKey); err == nil && !needsRefresh {
-		if stats, ok := data.(*common.PropertyUserAgentStats); ok {
-			return stats, nil
-		}
+	data, needsRefresh, err := ts.Cache.GetWithRefresh(ctx, cacheKey)
+	logPropertyStatsCacheError(ctx, cacheKey, err)
+	if stats, ok := data.(*common.PropertyUserAgentStats); ok && err == nil && !needsRefresh {
+		return stats, nil
 	}
 
 	// Monthly aggregates have no property ID. Use daily data for history, preferring recent
 	// outcomes on dates where both sources exist during finalization.
 	query := fmt.Sprintf(`WITH sources AS
 (
-    SELECT expires_on, browser, os, device, sum(issued_puzzles) AS requests, 0 AS recent
+    SELECT expires_on, browser, browser_major, os, device, sum(issued_puzzles) AS requests, 0 AS recent
     FROM %s
     WHERE expires_on >= {from:Date} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
-    GROUP BY expires_on, browser, os, device
+    GROUP BY expires_on, browser, browser_major, os, device
     HAVING requests > 0
 
     UNION ALL
 
-    SELECT expires_on, browser, os, device, count() AS requests, 1 AS recent
+    SELECT expires_on, browser, browser_major, os, device, count() AS requests, 1 AS recent
     FROM
     (
-        SELECT expires_on, puzzle_id, maxMerge(browser) AS browser, maxMerge(os) AS os, maxMerge(device) AS device
+        SELECT expires_on, puzzle_id, maxMerge(browser) AS browser, maxMerge(browser_major) AS browser_major,
+               maxMerge(os) AS os, maxMerge(device) AS device
         FROM %s
         WHERE expires_on >= {from:Date} AND property_id = {property_id:UInt32}
         GROUP BY expires_on, puzzle_id
         HAVING maxMerge(issued) = 1 AND argMaxMerge(org_id) = {org_id:UInt32}
     )
-    GROUP BY expires_on, browser, os, device
+    GROUP BY expires_on, browser, browser_major, os, device
 )
-SELECT dimension, if(empty(ua.2), 'Unknown', ua.2) AS name, sum(requests) AS requests_count
+SELECT dimension, if(empty(ua.2), 'Unknown', ua.2) AS name, sum(requests) AS requests_count,
+       uniqExactIf((os, browser, browser_major), ua.1 = 'browser') AS clients
 FROM
 (
-    SELECT browser, os, device, requests, recent, max(recent) OVER (PARTITION BY expires_on) AS preferred
+    SELECT browser, browser_major, os, device, requests, recent, max(recent) OVER (PARTITION BY expires_on) AS preferred
     FROM sources
 )
 ARRAY JOIN [('browser', toString(browser)), ('os', toString(os)), ('device', toString(device))] AS ua
 WHERE recent = preferred
-GROUP BY ua.1 AS dimension, name`, PuzzleStatsUserAgentDailyTable, PuzzleStatsOutcomesTable)
+GROUP BY ua.1 AS dimension, name
+SETTINGS use_query_cache = true, query_cache_tag = 'property_user_agent_stats'`, PuzzleStatsUserAgentDailyTable, PuzzleStatsOutcomesTable)
 	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("org_id", uint32(orgID)),
 		clickhouse.Named("property_id", uint32(propertyID)),
 		clickhouse.Named("from", puzzleStatsDate(from)))
 	if err != nil {
+		slog.ErrorContext(ctx, "Failed to query property user agent stats", "orgID", orgID, "propertyID", propertyID, "period", period, common.ErrAttr(err))
 		return nil, err
 	}
 	defer rows.Close()
@@ -1390,25 +1411,146 @@ GROUP BY ua.1 AS dimension, name`, PuzzleStatsUserAgentDailyTable, PuzzleStatsOu
 		"os":      {},
 		"device":  {},
 	}
+	var uniqueClients uint64
 	for rows.Next() {
 		var dimension, name string
-		var count uint64
-		if err := rows.Scan(&dimension, &name, &count); err != nil {
+		var count, clients uint64
+		if err := rows.Scan(&dimension, &name, &count, &clients); err != nil {
+			slog.ErrorContext(ctx, "Failed to read property user agent stats row", "propertyID", propertyID, common.ErrAttr(err))
 			return nil, err
 		}
 		counts[dimension][name] = count
+		uniqueClients += clients
 	}
 	if err := rows.Err(); err != nil {
+		slog.ErrorContext(ctx, "Failed to iterate property user agent stats", "propertyID", propertyID, common.ErrAttr(err))
 		return nil, err
 	}
 
 	stats := &common.PropertyUserAgentStats{
-		Browsers: topUserAgents(counts["browser"]),
-		OSes:     topUserAgents(counts["os"]),
-		Devices:  topUserAgents(counts["device"]),
+		Browsers:      topUserAgents(counts["browser"]),
+		OSes:          topUserAgents(counts["os"]),
+		Devices:       topUserAgents(counts["device"]),
+		UniqueClients: uniqueClients,
 	}
 	const cacheTTL = 5 * time.Minute
-	_ = ts.Cache.SetEx(ctx, cacheKey, stats, cacheTTL, statsRefresh)
+	if err := ts.Cache.SetEx(ctx, cacheKey, stats, cacheTTL, statsRefresh); err != nil {
+		slog.ErrorContext(ctx, "Failed to cache property user agent stats", "propertyID", propertyID, common.ErrAttr(err))
+	}
+	return stats, nil
+}
+
+func requesterNetwork(family uint8, prefix uint64) string {
+	switch family {
+	case 4:
+		return netip.PrefixFrom(netip.AddrFrom4([4]byte{byte(prefix >> 8), byte(prefix)}), 16).String()
+	case 6:
+		var addr [16]byte
+		binary.BigEndian.PutUint32(addr[:], uint32(prefix))
+		return netip.PrefixFrom(netip.AddrFrom16(addr), 32).String()
+	default:
+		return ""
+	}
+}
+
+func requesterStatsRange(now time.Time, period common.TimePeriod) (time.Time, time.Time, error) {
+	until := now.UTC().Truncate(24 * time.Hour)
+	from, err := propertyPuzzleStatsStart(until, period)
+	return from, until, err
+}
+
+// Monthly tables have no property ID. Use daily counts for all periods, including the last year.
+// Only user-agent rows include requests without a known network.
+const propertyRequesterStatsQuery = `
+WITH family != 0 AS is_network
+SELECT os, browser, browser_major, family, network, issued, verified, failed,
+       count() OVER category AS group_count,
+       issued / greatest(sumIf(issued, NOT is_network) OVER (), sum(issued) OVER category) AS request_share
+FROM
+(
+    SELECT os, browser, browser_major, 0 AS family, 0 AS network,
+           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified, sum(attempted_puzzles) - verified AS failed
+    FROM privatecaptcha.puzzle_stats_user_agent_daily
+    WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
+        AND user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
+    GROUP BY os, browser, browser_major
+
+    UNION ALL
+
+    SELECT '', '', 0, ip_family, bitShiftRight(ip_prefix, if(ip_family = 4, 8, 16)) AS network,
+           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified, sum(attempted_puzzles) - verified AS failed
+    FROM privatecaptcha.puzzle_stats_ip_daily
+    WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
+        AND user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
+        AND ip_family IN (4, 6)
+    GROUP BY ip_family, network
+)
+WHERE issued > 0
+WINDOW category AS (PARTITION BY is_network)
+ORDER BY is_network,
+         greatest(issued / sum(issued) OVER category,
+                  verified / greatest(sum(verified) OVER category, 1),
+                  failed / greatest(sum(failed) OVER category, 1)) DESC,
+         issued DESC, os, browser, browser_major, family, network
+LIMIT 5 BY is_network
+SETTINGS use_query_cache = true, query_cache_tag = 'property_requester_stats'`
+
+func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
+	if !ts.IsAvailable() {
+		return nil, ErrMaintenance
+	}
+	from, until, err := requesterStatsRange(time.Now(), period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Invalid property requester stats period", "propertyID", propertyID, "period", period, common.ErrAttr(err))
+		return nil, err
+	}
+	fromDate, untilDate := puzzleStatsDate(from), puzzleStatsDate(until)
+	key := CacheKey{
+		Prefix:   propertyRequesterStatsCacheKeyPrefix,
+		IntValue: propertyID,
+		StrValue: fmt.Sprintf("v2/%d/%d/%s/%s", userID, orgID, fromDate, untilDate),
+	}
+	if ts.Cache != nil {
+		data, err := ts.Cache.Get(ctx, key)
+		logPropertyStatsCacheError(ctx, key, err)
+		if stats, ok := data.([]common.RequesterStat); err == nil && ok {
+			return stats, nil
+		}
+	}
+
+	rows, err := ts.Clickhouse.QueryContext(ctx, propertyRequesterStatsQuery,
+		clickhouse.Named("user_id", uint32(userID)),
+		clickhouse.Named("org_id", uint32(orgID)),
+		clickhouse.Named("property_id", uint32(propertyID)),
+		clickhouse.Named("from", fromDate),
+		clickhouse.Named("until", untilDate))
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to query property requester stats", "orgID", orgID, "propertyID", propertyID, "period", period, common.ErrAttr(err))
+		return nil, err
+	}
+	defer rows.Close()
+	stats := make([]common.RequesterStat, 0, 10)
+	for rows.Next() {
+		var row common.RequesterStat
+		var family uint8
+		var network uint64
+		if err := rows.Scan(&row.OS, &row.Browser, &row.BrowserMajor, &family, &network,
+			&row.Issued, &row.Verified, &row.Failed, &row.GroupCount, &row.RequestShare); err != nil {
+			slog.ErrorContext(ctx, "Failed to read property requester stats row", "propertyID", propertyID, common.ErrAttr(err))
+			return nil, err
+		}
+		row.Network = requesterNetwork(family, network)
+		stats = append(stats, row)
+	}
+	if err := rows.Err(); err != nil {
+		slog.ErrorContext(ctx, "Failed to iterate property requester stats", "propertyID", propertyID, common.ErrAttr(err))
+		return nil, err
+	}
+	if ts.Cache != nil {
+		if err := ts.Cache.SetEx(ctx, key, stats, 5*time.Minute, statsRefresh); err != nil {
+			slog.ErrorContext(ctx, "Failed to cache property requester stats", "propertyID", propertyID, common.ErrAttr(err))
+		}
+	}
 	return stats, nil
 }
 
@@ -1591,14 +1733,11 @@ LIMIT {limit_val:UInt32};`, FormSubmitLogTableName1h)
 
 // PropertyRuleStatsStart returns the first UTC daily bucket for a rule report.
 func PropertyRuleStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
-	switch period {
-	case common.TimePeriodWeek:
-		return now.UTC().AddDate(0, 0, -7).Truncate(24 * time.Hour), nil
-	case common.TimePeriodMonth:
-		return now.UTC().AddDate(0, -1, 0).Truncate(24 * time.Hour), nil
-	default:
-		return time.Time{}, ErrUnsupportedPeriod
+	if period == common.TimePeriodYear {
+		// The annual report includes today's partial bucket.
+		return now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -364), nil
 	}
+	return propertyPuzzleStatsStart(now, period)
 }
 
 type cachedPropertyRuleStats struct {
@@ -1614,8 +1753,9 @@ func (ts *TimeSeriesDB) RetrievePropertyRuleStatsByPeriod(ctx context.Context, u
 	// Keep the cached query open-ended: monthly windows can share a start date but have different end dates.
 	// The report builder applies the request's captured end when ranking rules and filling daily buckets.
 	cacheKey := propertyRuleStatsCacheKey(propertyID, from)
-	if stats, err := FetchCachedOne[cachedPropertyRuleStats](ctx, ts.Cache, cacheKey); err == nil &&
-		stats.UserID == userID && stats.OrgID == orgID {
+	stats, err := FetchCachedOne[cachedPropertyRuleStats](ctx, ts.Cache, cacheKey)
+	logPropertyStatsCacheError(ctx, cacheKey, err)
+	if err == nil && stats.UserID == userID && stats.OrgID == orgID {
 		return stats.Points, nil
 	}
 
@@ -1629,6 +1769,7 @@ func (ts *TimeSeriesDB) RetrievePropertyRuleStatsByPeriod(ctx context.Context, u
 		clickhouse.Named("property_id", strconv.Itoa(int(propertyID))),
 		clickhouse.Named("from", from.Format(time.DateTime)))
 	if err != nil {
+		slog.ErrorContext(ctx, "Failed to query property rule stats", "orgID", orgID, "propertyID", propertyID, "from", from, common.ErrAttr(err))
 		return nil, err
 	}
 	defer rows.Close()
@@ -1637,19 +1778,23 @@ func (ts *TimeSeriesDB) RetrievePropertyRuleStatsByPeriod(ctx context.Context, u
 	for rows.Next() {
 		var point common.RuleTimeCount
 		if err := rows.Scan(&point.Timestamp, &point.RuleID, &point.Count); err != nil {
+			slog.ErrorContext(ctx, "Failed to read property rule stats row", "propertyID", propertyID, common.ErrAttr(err))
 			return nil, err
 		}
 		points = append(points, point)
 	}
 	if err := rows.Err(); err != nil {
+		slog.ErrorContext(ctx, "Failed to iterate property rule stats", "propertyID", propertyID, common.ErrAttr(err))
 		return nil, err
 	}
 	const propertyRuleStatsCacheTTL = 5 * time.Minute
-	_ = ts.Cache.SetEx(ctx, cacheKey, &cachedPropertyRuleStats{
+	if err := ts.Cache.SetEx(ctx, cacheKey, &cachedPropertyRuleStats{
 		UserID: userID,
 		OrgID:  orgID,
 		Points: points,
-	}, propertyRuleStatsCacheTTL, statsRefresh)
+	}, propertyRuleStatsCacheTTL, statsRefresh); err != nil {
+		slog.ErrorContext(ctx, "Failed to cache property rule stats", "propertyID", propertyID, common.ErrAttr(err))
+	}
 	return points, nil
 }
 
@@ -1752,13 +1897,13 @@ func (ts *TimeSeriesDB) DeletePropertiesData(ctx context.Context, propertyIDs []
 	tnow := time.Now().UTC()
 	timeFrom := propertyStatsTodayStart(tnow)
 	strCacheKey := timeFrom.Format(time.DateTime)
-	weekStart, _ := PropertyRuleStatsStart(tnow, common.TimePeriodWeek)
-	monthStart, _ := PropertyRuleStatsStart(tnow, common.TimePeriodMonth)
 	for _, propertyID := range propertyIDs {
 		cacheKey := propertyStatsCacheKey(propertyID, strCacheKey)
 		_ = ts.Cache.Delete(ctx, cacheKey)
-		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, weekStart))
-		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, monthStart))
+		for _, period := range []common.TimePeriod{common.TimePeriodToday, common.TimePeriodWeek, common.TimePeriodMonth, common.TimePeriodYear} {
+			from, _ := PropertyRuleStatsStart(tnow, period)
+			_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, from))
+		}
 	}
 
 	return ts.lightDelete(ctx, tables, "property_id", ids)
@@ -1856,19 +2001,22 @@ func (m *MemoryTimeSeries) WriteVerifyLogBatch(ctx context.Context, records []*c
 }
 
 func (m *MemoryTimeSeries) RetrievePropertyUserAgentStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) (*common.PropertyUserAgentStats, error) {
-	from, err := propertyUserAgentStatsStart(time.Now(), period)
+	from, err := propertyPuzzleStatsStart(time.Now(), period)
 	if err != nil {
+		slog.ErrorContext(ctx, "Invalid property user agent stats period", "propertyID", propertyID, "period", period, common.ErrAttr(err))
 		return nil, err
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	seen := make(map[uint64]bool)
 	browsers, oses, devices := make(map[string]uint64), make(map[string]uint64), make(map[string]uint64)
+	clients := make(map[requesterKey]struct{})
 	for _, record := range m.accessLogs {
 		if record.OrgID != orgID || record.PropertyID != propertyID || record.PuzzleID == 0 || record.ExpiresAt.Before(from) || seen[record.PuzzleID] {
 			continue
 		}
 		seen[record.PuzzleID] = true
+		clients[requesterClientKey(record)] = struct{}{}
 		name := func(value string) string {
 			if value == "" {
 				return "Unknown"
@@ -1880,10 +2028,134 @@ func (m *MemoryTimeSeries) RetrievePropertyUserAgentStats(ctx context.Context, o
 		devices[name(record.Device)]++
 	}
 	return &common.PropertyUserAgentStats{
-		Browsers: topUserAgents(browsers),
-		OSes:     topUserAgents(oses),
-		Devices:  topUserAgents(devices),
+		Browsers:      topUserAgents(browsers),
+		OSes:          topUserAgents(oses),
+		Devices:       topUserAgents(devices),
+		UniqueClients: uint64(len(clients)),
 	}, nil
+}
+
+type requesterKey struct {
+	os, browser string
+	major       uint16
+	family      uint8
+	prefix      uint64
+}
+
+func requesterClientKey(record *common.AccessRecord) requesterKey {
+	return requesterKey{
+		os:      record.OS,
+		browser: record.Browser,
+		major:   record.BrowserMajor,
+	}
+}
+
+type requesterGroups map[requesterKey]*common.RequesterStat
+
+func (groups requesterGroups) add(key requesterKey, attempted, verified bool) {
+	row := groups[key]
+	if row == nil {
+		row = &common.RequesterStat{
+			OS:           key.os,
+			Browser:      key.browser,
+			BrowserMajor: key.major,
+			Network:      requesterNetwork(key.family, key.prefix),
+		}
+		groups[key] = row
+	}
+	row.Issued++
+	if verified {
+		row.Verified++
+	} else if attempted {
+		row.Failed++
+	}
+}
+
+func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
+	from, until, err := requesterStatsRange(time.Now(), period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Invalid property requester stats period", "propertyID", propertyID, "period", period, common.ErrAttr(err))
+		return nil, err
+	}
+	inScope := func(user, org, property int32, expiresAt time.Time) bool {
+		return user == userID && org == orgID && property == propertyID && !expiresAt.Before(from) && expiresAt.Before(until)
+	}
+	type puzzle struct {
+		id  uint64
+		day time.Time
+	}
+	puzzleKey := func(id uint64, expiresAt time.Time) puzzle {
+		return puzzle{
+			id:  id,
+			day: expiresAt.UTC().Truncate(24 * time.Hour),
+		}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	outcomes := make(map[puzzle]bool)
+	for _, v := range m.verifyLogs {
+		if inScope(v.UserID, v.OrgID, v.PropertyID, v.ExpiresAt) {
+			key := puzzleKey(v.PuzzleID, v.ExpiresAt)
+			outcomes[key] = outcomes[key] || v.Status == 0
+		}
+	}
+	seen := make(map[puzzle]bool)
+	agents, networks := make(requesterGroups), make(requesterGroups)
+	for _, r := range m.accessLogs {
+		if r.PuzzleID == 0 || !inScope(r.UserID, r.OrgID, r.PropertyID, r.ExpiresAt) {
+			continue
+		}
+		key := puzzleKey(r.PuzzleID, r.ExpiresAt)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		verified, attempted := outcomes[key]
+		agents.add(requesterClientKey(r), attempted, verified)
+		if r.IPFamily == 4 || r.IPFamily == 6 {
+			shift := 16
+			if r.IPFamily == 4 {
+				shift = 8
+			}
+			networks.add(requesterKey{
+				family: r.IPFamily,
+				prefix: r.IPPrefix >> shift,
+			}, attempted, verified)
+		}
+	}
+	return append(agents.top(len(seen)), networks.top(len(seen))...), nil
+}
+
+func (groups requesterGroups) top(requests int) []common.RequesterStat {
+	var total common.RequesterStat
+	for _, row := range groups {
+		total.Issued += row.Issued
+		total.Verified += row.Verified
+		total.Failed += row.Failed
+	}
+	// Rank within each category, but display shares of all requests.
+	score := func(row *common.RequesterStat) float64 {
+		return max(
+			float64(row.Issued)/float64(total.Issued),
+			float64(row.Verified)/float64(max(1, total.Verified)),
+			float64(row.Failed)/float64(max(1, total.Failed)),
+		)
+	}
+	keys := slices.SortedFunc(maps.Keys(groups), func(a, b requesterKey) int {
+		return cmp.Or(
+			cmp.Compare(score(groups[b]), score(groups[a])),
+			cmp.Compare(groups[b].Issued, groups[a].Issued),
+			cmp.Compare(a.os, b.os), cmp.Compare(a.browser, b.browser), cmp.Compare(a.major, b.major),
+			cmp.Compare(a.family, b.family), cmp.Compare(a.prefix, b.prefix),
+		)
+	})
+	rows := make([]common.RequesterStat, min(5, len(keys)))
+	for i := range rows {
+		rows[i] = *groups[keys[i]]
+		rows[i].GroupCount = uint64(len(groups))
+		rows[i].RequestShare = float64(rows[i].Issued) / float64(requests)
+	}
+	return rows
 }
 
 func (m *MemoryTimeSeries) WriteFormSubmitBatch(ctx context.Context, records []*common.FormSubmitRecord) error {

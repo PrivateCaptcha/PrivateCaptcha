@@ -1210,12 +1210,16 @@ func TestPropertyRuleCountsByID(t *testing.T) {
 		}
 		checkRuleCount(common.TimePeriodWeek, 2)  // Warm cache.
 		checkRuleCount(common.TimePeriodMonth, 3) // Cold cache for a different period.
+		checkRuleCount(common.TimePeriodToday, 3)
+		checkRuleCount(common.TimePeriodYear, 3)
 
 		if err := timeSeries.DeletePropertiesData(ctx, []int32{property.ID}); err != nil {
 			t.Fatal(err)
 		}
 		checkRuleCount(common.TimePeriodWeek, 0)
 		checkRuleCount(common.TimePeriodMonth, 0)
+		checkRuleCount(common.TimePeriodToday, 0)
+		checkRuleCount(common.TimePeriodYear, 0)
 	})
 }
 
@@ -1260,7 +1264,8 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 	insertDaily(now.AddDate(0, 0, -3), org.ID, property.ID+1, "Unrelated", "Linux", "Desktop", 1, 99)
 	insertDaily(now.AddDate(0, 0, -3), org.ID+1, property.ID, "Old org", "Linux", "Desktop", 1, 99)
 	insertDaily(now.AddDate(0, 0, -14), org.ID, property.ID, "Safari", "iOS", "Mobile", 1, 10)
-	insertDaily(now.AddDate(0, 0, -90), org.ID, property.ID, "Firefox", "Linux", "Desktop", 1, 20)
+	// The same client on a different day and device still counts once.
+	insertDaily(now.AddDate(0, 0, -90), org.ID, property.ID, "Firefox", "Linux", "Tablet", 1, 20)
 	// An in-progress finalization can leave data in both the daily and recent tables.
 	insertDaily(expiresAt, org.ID, property.ID, "Chrome", "Android", "Mobile", 2, 1)
 	if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
@@ -1283,15 +1288,16 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		period                  string
+		uniqueClients           uint64
 		browsers, oses, devices []bucket
 	}{
-		{"24h", []bucket{{"Chrome", 1}}, []bucket{{"Android", 1}}, []bucket{{"Mobile", 1}}},
-		{"7d", []bucket{{"Chrome", 10}, {"Firefox", 7}, {"Safari", 6}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+		{"24h", 1, []bucket{{"Chrome", 1}}, []bucket{{"Android", 1}}, []bucket{{"Mobile", 1}}},
+		{"7d", 10, []bucket{{"Chrome", 10}, {"Firefox", 7}, {"Safari", 6}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
 			[]bucket{{"Linux", 36}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Mobile", 2}}},
-		{"30d", []bucket{{"Safari", 16}, {"Chrome", 10}, {"Firefox", 7}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+		{"30d", 11, []bucket{{"Safari", 16}, {"Chrome", 10}, {"Firefox", 7}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
 			[]bucket{{"Linux", 36}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Mobile", 12}}},
-		{"1y", []bucket{{"Firefox", 27}, {"Safari", 16}, {"Chrome", 10}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
-			[]bucket{{"Linux", 56}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 56}, {"Mobile", 12}}},
+		{"1y", 11, []bucket{{"Firefox", 27}, {"Safari", 16}, {"Chrome", 10}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+			[]bucket{{"Linux", 56}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Tablet", 20}, {"Mobile", 12}}},
 	} {
 		fetch := func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/uastats/%s",
@@ -1304,6 +1310,7 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			}
 			var stats struct {
 				Browsers, OSes, Devices []bucket
+				UniqueClients           uint64
 				Requested, Verified     json.RawMessage
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
@@ -1311,6 +1318,9 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			}
 			if len(stats.Requested) != 0 || len(stats.Verified) != 0 {
 				t.Error("breakdown response must not include the main chart data")
+			}
+			if stats.UniqueClients != tc.uniqueClients {
+				t.Errorf("got %d unique clients, want %d", stats.UniqueClients, tc.uniqueClients)
 			}
 			if !slices.Equal(stats.Browsers, tc.browsers) || !slices.Equal(stats.OSes, tc.oses) || !slices.Equal(stats.Devices, tc.devices) {
 				t.Errorf("unexpected breakdown: %+v; want browsers %v, OSes %v, devices %v", stats, tc.browsers, tc.oses, tc.devices)
@@ -1320,6 +1330,9 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 		if tc.period == "1y" {
 			// Fresh database data must not replace the cached breakdown before its TTL.
 			insertDaily(now.AddDate(0, 0, -180), org.ID, property.ID, "New data", "Linux", "Desktop", 1, 100)
+			if err := ts.DropCache(ctx, "property_user_agent_stats"); err != nil {
+				t.Fatal(err)
+			}
 			t.Run("cached year", fetch)
 		}
 	}
@@ -1357,10 +1370,140 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			t.Fatalf("expected an empty main chart, got %+v", main)
 		}
 		get(common.UserAgentStatsEndpoint, &breakdown)
-		if len(breakdown.Browsers) != 0 || len(breakdown.OSes) != 0 || len(breakdown.Devices) != 0 {
+		if breakdown.UniqueClients != 0 || len(breakdown.Browsers) != 0 || len(breakdown.OSes) != 0 || len(breakdown.Devices) != 0 {
 			t.Fatalf("expected an empty breakdown after the empty main chart was cached, got %+v", breakdown)
 		}
+		var requesters PropertyRequesterStatsResponse
+		get(common.RequesterStatsEndpoint, &requesters)
+		if requesters.UniqueClients != 0 || requesters.UniqueNetworks != 0 || len(requesters.Requesters) != 0 {
+			t.Fatalf("expected no published requesters, got %+v", requesters)
+		}
 	})
+}
+
+func TestGetPropertyRequesterStats(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+	ts, ok := timeSeries.(*db.TimeSeriesDB)
+	if !ok {
+		t.Skip("requires ClickHouse")
+	}
+	ctx := t.Context()
+	user, org, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	property, _, err := store.Impl().CreateNewProperty(ctx, db_tests.CreateNewPropertyParams(user.ID, "example.com"), org)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(mux)
+	cookie, err := portal_tests.AuthenticateSuite(ctx, user.Email, mux, server.XSRF, server.Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetch := func(period string, status int, clients, networks uint64) []common.RequesterStat {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/reqstats/%s",
+			server.IDHasher.Encrypt(int(org.ID)), server.IDHasher.Encrypt(int(property.ID)), period), nil)
+		req.AddCookie(cookie)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%s: got status %d, want %d", period, w.Code, status)
+		}
+		var data PropertyRequesterStatsResponse
+		if status == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.Requesters == nil {
+				t.Fatalf("invalid requester response: %s (%v)", w.Body, err)
+			}
+			if data.UniqueClients != clients || data.UniqueNetworks != networks {
+				t.Errorf("%s: got %d clients and %d networks, want %d and %d", period, data.UniqueClients, data.UniqueNetworks, clients, networks)
+			}
+		}
+		return data.Requesters
+	}
+	fetch("invalid", http.StatusBadRequest, 0, 0)
+
+	today := time.Now().UTC().Truncate(24 * time.Hour)
+	insert := func(days int, orgID, propID int32, version, family, prefix, issued, attempted, verified int) {
+		t.Helper()
+		_, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_stats_finalized
+			(expires_on, user_id, org_id, property_id, os, browser, browser_major, ip_family, ip_prefix,
+			 issued_puzzles, attempted_puzzles, successful_puzzles)
+			VALUES (?, ?, ?, ?, 'Linux', 'Firefox', ?, ?, ?, ?, ?, ?)`,
+			today.AddDate(0, 0, -days).Format(time.DateOnly), user.ID, orgID, propID, version, family, prefix, issued, attempted, verified)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(0, org.ID, property.ID, 1, 4, 1, 1000, 0, 0)
+	insert(8, org.ID, property.ID, 1, 4, 1, 1000, 0, 0)
+	insert(1, org.ID+1, property.ID, 1, 4, 1, 1000, 0, 0)
+	insert(1, org.ID, property.ID+1, 1, 4, 1, 1000, 0, 0)
+	insert(1, org.ID, property.ID, 120, 4, 0xc00002, 10, 5, 5)
+	insert(1, org.ID, property.ID, 120, 4, 0xc00003, 10, 0, 0)
+	// Requests without a network still contribute to the denominator for both kinds of requester.
+	insert(1, org.ID, property.ID, 120, 0, 0, 1, 0, 0)
+	insert(1, org.ID, property.ID, 121, 6, 0x20010db8abcd, 2, 2, 0)
+	rows := fetch("24h", http.StatusOK, 2, 2)
+	if len(rows) != 4 || rows[0].OS != "Linux" || rows[0].Browser != "Firefox" || rows[0].BrowserMajor != 120 ||
+		rows[0].Issued != 21 || rows[0].Verified != 5 || rows[1].Failed != 2 ||
+		rows[0].RequestShare != 21.0/23 || rows[2].RequestShare != 20.0/23 ||
+		rows[2].Network != "192.0.0.0/16" || rows[2].Issued != 20 || rows[3].Network != "2001:db8::/32" {
+		t.Fatalf("unexpected daily requesters: %+v", rows)
+	}
+	if other, err := ts.RetrievePropertyRequesterStats(ctx, user.ID+1, org.ID, property.ID, common.TimePeriodToday); err != nil || len(other) != 0 {
+		t.Fatalf("unexpected requesters for another owner: %+v, %v", other, err)
+	}
+	for i := range 6 {
+		insert(7, org.ID, property.ID, i+1, 4, 0xa0000+i*256, 100, 50, 50)
+	}
+	// Only published daily counts contribute, even if recent outcomes for the day still exist.
+	insert(2, org.ID, property.ID, 120, 4, 0xc00002, 7, 1, 1)
+	if _, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_outcomes_recent
+		SELECT toDate(?), toUInt32(?), toUInt64(42), argMaxState(toUInt32(?), toUInt8(1)),
+			argMaxState(toUInt32(?), toUInt8(1)), maxState(toUInt64(0)), maxState(toUInt8(4)), maxState(toUInt64(0xc00002)),
+			maxState('Firefox'), maxState(toUInt16(120)), maxState('Linux'), maxState('Desktop'), maxState(toUInt8(1)),
+			sumMapState([toUInt8(0), toUInt8(1)], [toUInt64(1), toUInt64(2)])`,
+		today.AddDate(0, 0, -2).Format(time.DateOnly), property.ID, user.ID, org.ID); err != nil {
+		t.Fatal(err)
+	}
+	rows = fetch("7d", http.StatusOK, 8, 8)
+	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].Failed != 2 || rows[0].RequestShare != 2.0/630 ||
+		rows[1].RequestShare != 100.0/630 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].RequestShare != 100.0/630 {
+		t.Fatalf("unexpected weekly requesters: %+v", rows)
+	}
+	insert(3, org.ID, property.ID, 99, 4, 1, 1000, 0, 0)
+	if err := ts.DropCache(ctx, "property_requester_stats"); err != nil {
+		t.Fatal(err)
+	}
+	if cached := fetch("7d", http.StatusOK, 8, 8); !slices.Equal(cached, rows) {
+		t.Fatalf("expected cached requesters, got %+v", cached)
+	}
+	insert(180, org.ID, property.ID, 98, 4, 0xcb0071, 1900, 1000, 500)
+	insert(180, org.ID, property.ID, 97, 4, 0xcb0072, 100, 0, 0)
+	insert(180, org.ID, property.ID+1, 97, 4, 0xcb0071, 5000, 4000, 3000)
+	for _, tc := range []struct {
+		period            string
+		total             float64
+		clients, networks uint64
+	}{
+		{"30d", 2630, 9, 9},
+		{"1y", 4630, 11, 10},
+	} {
+		rows := fetch(tc.period, http.StatusOK, tc.clients, tc.networks)
+		if len(rows) != 10 {
+			t.Fatalf("%s: expected both groups of five, got %+v", tc.period, rows)
+		}
+		for _, row := range rows {
+			if row.RequestShare != float64(row.Issued)/tc.total {
+				t.Errorf("%s: incorrect share of %.0f requests: %+v", tc.period, tc.total, row)
+			}
+		}
+	}
 }
 
 func TestGetPropertyRuleStats(t *testing.T) {
@@ -1427,6 +1570,7 @@ func TestGetPropertyRuleStats(t *testing.T) {
 		addMatches(rule.ID, day, 8-i)
 		if i == 7 {
 			addMatches(rule.ID, day.AddDate(0, 0, -14), 9)
+			addMatches(rule.ID, day.AddDate(0, 0, -180), 10)
 		}
 	}
 	// Rule 1 is cached individually, Rule 2 only in the raw property list,
@@ -1450,8 +1594,10 @@ func TestGetPropertyRuleStats(t *testing.T) {
 		names    []string
 		counts   []uint64
 	}{
+		{PeriodEndpointToday, []string{"Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Unknown Rule #2", "Other"}, []uint64{7, 6, 5, 4, 3, 3}},
 		{PeriodEndpointWeek, []string{"Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Unknown Rule #2", "Other"}, []uint64{7, 6, 5, 4, 3, 3}},
 		{PeriodEndpointMonth, []string{"Rule 7", "Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Other"}, []uint64{10, 7, 6, 5, 4, 5}},
+		{PeriodEndpointYear, []string{"Rule 7", "Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Other"}, []uint64{20, 7, 6, 5, 4, 5}},
 	}
 
 	for _, p := range periods {
@@ -1497,8 +1643,22 @@ func TestGetPropertyRuleStats(t *testing.T) {
 			for _, point := range stats.Usage {
 				total += uint64(point.Value)
 			}
-			if total != wantTotal || len(stats.Usage) < 7 {
-				t.Errorf("got %d matches across %d daily buckets, want %d matches and zero-filled days", total, len(stats.Usage), wantTotal)
+			if total != wantTotal {
+				t.Errorf("got %d matches, want %d", total, wantTotal)
+			}
+			switch p.endpoint {
+			case PeriodEndpointToday:
+				if len(stats.Usage) != 1 || stats.Usage[0].Date != day.Unix() {
+					t.Errorf("expected yesterday's bucket, got %+v", stats.Usage)
+				}
+			case PeriodEndpointYear:
+				if len(stats.Usage) < 6 || len(stats.Usage) > 13 || time.Unix(stats.Usage[0].Date, 0).UTC().Day() != 1 {
+					t.Errorf("expected monthly buckets, got %+v", stats.Usage)
+				}
+			default:
+				if len(stats.Usage) < 7 {
+					t.Errorf("expected zero-filled days, got %d", len(stats.Usage))
+				}
 			}
 		})
 	}
@@ -4175,6 +4335,46 @@ func TestGetPropertyRuleStatsKeepsMonthEndWindow(t *testing.T) {
 	})
 }
 
+func TestPropertyRuleStatsYear(t *testing.T) {
+	now := time.Date(2026, time.December, 22, 14, 0, 0, 0, time.UTC)
+	from, err := db.PropertyRuleStatsStart(now, common.TimePeriodYear)
+	until := now.Truncate(24*time.Hour).AddDate(0, 0, 1)
+	if err != nil || until.Sub(from) != 365*24*time.Hour {
+		t.Errorf("expected 365 days through today, got %v to %v: %v", from, until, err)
+	}
+	cache := db.NewStaticCache[db.CacheKey, any](10, &db.CacheMissingValue{})
+	s := &Server{Store: db.NewBusinessEx(nil, cache)}
+	october := time.Date(2026, time.October, 1, 0, 0, 0, 0, time.UTC)
+	points := []common.RuleTimeCount{
+		{
+			Timestamp: october,
+			Count:     2,
+		},
+		{
+			Timestamp: october.AddDate(0, 0, 30),
+			Count:     3,
+		},
+		{
+			Timestamp: until.AddDate(0, 0, -1),
+			Count:     4,
+		},
+		{
+			Timestamp: until,
+			Count:     10,
+		},
+	}
+	response := s.buildPropertyRuleStatsResponse(t.Context(), &dbgen.Organization{ID: 1}, &dbgen.Property{ID: 2},
+		common.TimePeriodYear, from, until, points)
+	if len(response.Usage) != 3 {
+		t.Fatalf("expected October through December, got %d months", len(response.Usage))
+	}
+	for i, want := range []int{5, 0, 4} {
+		if got := response.Usage[i]; got.Date != october.AddDate(0, i, 0).Unix() || got.Value != want {
+			t.Errorf("month %d: unexpected usage %+v", i, got)
+		}
+	}
+}
+
 func TestBuildPropertyRuleStatsResponseUsesCachedOrgRules(t *testing.T) {
 	ctx := t.Context()
 	cache := db.NewStaticCache[db.CacheKey, any](10, &db.CacheMissingValue{})
@@ -4196,7 +4396,7 @@ func TestBuildPropertyRuleStatsResponseUsesCachedOrgRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := time.Now().UTC().Truncate(24 * time.Hour)
-	response := s.buildPropertyRuleStatsResponse(ctx, org, property, day, day.AddDate(0, 0, 1), []common.RuleTimeCount{
+	response := s.buildPropertyRuleStatsResponse(ctx, org, property, common.TimePeriodToday, day, day.AddDate(0, 0, 1), []common.RuleTimeCount{
 		{
 			Timestamp: day,
 			RuleID:    3,
@@ -4252,7 +4452,7 @@ func TestBuildPropertyRuleStatsResponseRanksDisplayedDays(t *testing.T) {
 		})
 
 		until := today.AddDate(0, 0, 1)
-		sameDay := s.buildPropertyRuleStatsResponse(ctx, org, property, oldestDay, until, points)
+		sameDay := s.buildPropertyRuleStatsResponse(ctx, org, property, common.TimePeriodWeek, oldestDay, until, points)
 		if len(sameDay.Series) != 6 || sameDay.Series[5].Name != "Other" || len(sameDay.Usage) != 8 {
 			t.Fatal("expected five named rules and Other across eight daily buckets")
 		}
@@ -4261,7 +4461,7 @@ func TestBuildPropertyRuleStatsResponseRanksDisplayedDays(t *testing.T) {
 		}
 
 		time.Sleep(time.Second)
-		nextDay := s.buildPropertyRuleStatsResponse(ctx, org, property, oldestDay.AddDate(0, 0, 1), until.AddDate(0, 0, 1), points)
+		nextDay := s.buildPropertyRuleStatsResponse(ctx, org, property, common.TimePeriodWeek, oldestDay.AddDate(0, 0, 1), until.AddDate(0, 0, 1), points)
 		if len(nextDay.Series) != 1 || nextDay.Series[0].Name != "Recent rule" {
 			t.Fatalf("expected only the recent rule after midnight, got %d series", len(nextDay.Series))
 		}

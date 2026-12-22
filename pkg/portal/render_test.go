@@ -901,8 +901,19 @@ func TestRenderHTML(t *testing.T) {
 				Property: stubProperty("Foo", "123"),
 				Org:      stubOrg("123"),
 			},
-			selector: `[x-data="chartComponent()"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
-			matches:  []string{"Browsers", "Operating systems", "Devices"},
+			selector: `section[aria-labelledby="requester-heading"] .pc-stat-card dt, section[aria-labelledby="requester-heading"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
+			matches: []string{"Unique Clients (combinations of OS, browser, and major version)", "Unique Networks (distinct IPv4 /16 and IPv6 /32 prefixes)",
+				"Browsers", "Operating systems", "Devices"},
+		},
+		{
+			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "1", common.TabEndpoint, common.ReportsEndpoint},
+			template: propertyDashboardReportsTemplate,
+			model: &propertyDashboardRenderContext{
+				Property: stubProperty("Foo", "123"),
+				Org:      stubOrg("123"),
+			},
+			selector: `[aria-controls="report-period-options"] span[x-text], #report-period-options legend, .pc-period-filter, #requester-heading, [data-stats-url="/org/123/property/1/reqstats"] table[aria-labelledby="requester-heading"] thead th`,
+			matches:  []string{"24 Hours", "Report period", "Requesters", "Requester", "Issued", "Verified", "Failed", "Verification rate"},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.IntegrationsEndpoint, "snippet-controls"},

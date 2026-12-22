@@ -1,7 +1,7 @@
 {{define "property-tabs.html"}}
 {{ $root := .Root }}
 {{ $active := .ActiveTab }}
-<div>
+<div class="relative">
     <div class="sm:hidden">
         <label for="tabs" class="sr-only">Select a tab</label>
         <select id="tabs" name="tabs" class="pc-internal-form-select"
@@ -93,5 +93,38 @@
             </nav>
         </div>
     </div>
+    {{ if eq $active "reports" }}
+    <div class="mt-3 flex justify-end lg:absolute lg:right-0 lg:top-2 lg:mt-0">
+        <div class="relative" @click.outside="periodOpen = false" @keydown.escape="periodOpen = false; $refs.periodButton.focus()">
+            <button type="button" class="pc-setup-button min-w-48 justify-between gap-x-1.5" x-ref="periodButton"
+                @click="periodOpen = !periodOpen" :aria-expanded="periodOpen" aria-controls="report-period-options">
+                <span class="sr-only">Report period: </span>
+                <span x-text="reportPeriods[reportPeriod]">24 Hours</span>
+                <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" class="-mr-1 w-5 h-5 text-pc-grey-600">
+                    <path d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z" clip-rule="evenodd" fill-rule="evenodd" />
+                </svg>
+            </button>
+            <div id="report-period-options" class="pc-header-dropdown" x-cloak x-show="periodOpen"
+                x-transition:enter="transition ease-out duration-100"
+                x-transition:enter-start="transform opacity-0 scale-95"
+                x-transition:enter-end="transform opacity-100 scale-100"
+                x-transition:leave="transition ease-in duration-75"
+                x-transition:leave-start="transform opacity-100 scale-100"
+                x-transition:leave-end="transform opacity-0 scale-95">
+                <fieldset class="space-y-1 px-4 py-2">
+                    <legend class="sr-only">Report period</legend>
+                    <template x-for="(label, value) in reportPeriods" :key="value">
+                        <label class="pc-checkbox-label flex items-center gap-3 py-1">
+                            <input type="radio" name="report-period" :value="value" :checked="reportPeriod === value"
+                                @click="selectPeriod(value)"
+                                class="h-4 w-4 shrink-0 border-pc-grey-250 text-pc-green focus:ring-pc-green active:ring-2 active:ring-pc-green active:ring-offset-2" />
+                            <span x-text="label"></span>
+                        </label>
+                    </template>
+                </fieldset>
+            </div>
+        </div>
+    </div>
+    {{ end }}
 </div>
 {{end}}

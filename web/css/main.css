@@ -720,6 +720,15 @@ body.pc-vertical-stretch {
     @apply shadow-pc-hard;
 }
 
+.pc-share-bar {
+    @apply bg-pc-pastel-80;
+}
+
+.pc-share-bar > span {
+    @apply block bg-pc-pastel-300;
+    border-radius: inherit;
+}
+
 .pc-code-block {
     @apply block;
     @apply rounded-pc;

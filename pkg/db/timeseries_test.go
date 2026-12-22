@@ -17,11 +17,134 @@ func TestMemoryTimeSeriesPing(t *testing.T) {
 	}
 }
 
+func TestRequesterStatsYearExcludesExpiredDays(t *testing.T) {
+	for today, firstRetained := range map[string]string{
+		"2026-12-22": "2025-12-23",
+		"2024-02-28": "2023-03-01",
+		"2024-02-29": "2023-03-01",
+		"2025-02-27": "2024-02-28",
+		"2025-02-28": "2024-03-01",
+	} {
+		day, err := time.Parse(time.DateOnly, today)
+		if err != nil {
+			t.Fatal(err)
+		}
+		from, until, err := requesterStatsRange(day.Add(12*time.Hour), common.TimePeriodYear)
+		if err != nil || from.Format(time.DateOnly) != firstRetained || !until.Equal(day) {
+			t.Errorf("got [%v, %v), %v; want [%s, %s)", from, until, err, firstRetained, today)
+		}
+	}
+}
+
+func TestMemoryPropertyRequesterStats(t *testing.T) {
+	ts := NewMemoryTimeSeries()
+	ctx := t.Context()
+	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	for i := range 9 {
+		record := &common.AccessRecord{
+			UserID:       5,
+			OrgID:        10,
+			PropertyID:   20,
+			PuzzleID:     uint64(i + 1),
+			ExpiresAt:    yesterday,
+			OS:           "Linux",
+			Browser:      "Chrome",
+			BrowserMajor: uint16(i + 1),
+			IPFamily:     6,
+			IPPrefix:     0x20010db80000 + uint64(i),
+		}
+		if i == 8 {
+			record.IPFamily = 0
+			record.IPPrefix = 0
+		}
+		if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{record, record}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, status := range []int8{1, 0, 0} {
+		if err := ts.WriteVerifyLogBatch(ctx, []*common.VerifyRecord{{
+			UserID:     5,
+			OrgID:      10,
+			PropertyID: 20,
+			PuzzleID:   8,
+			ExpiresAt:  yesterday,
+			Status:     status,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := ts.WriteVerifyLogBatch(ctx, []*common.VerifyRecord{{
+		UserID:     5,
+		OrgID:      10,
+		PropertyID: 20,
+		PuzzleID:   9,
+		ExpiresAt:  yesterday,
+		Status:     1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, common.TimePeriodToday)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 6 || rows[0].BrowserMajor != 8 || rows[0].RequestShare != 1.0/9 ||
+		rows[1].BrowserMajor != 9 || rows[1].Failed != 1 || rows[2].BrowserMajor != 1 {
+		t.Fatalf("expected the verified and failed puzzles to lead the top five versions, got %+v", rows)
+	}
+	network := rows[5]
+	if rows[0].GroupCount != 9 || network.GroupCount != 1 {
+		t.Errorf("got %d clients and %d networks, want 9 and 1", rows[0].GroupCount, network.GroupCount)
+	}
+	breakdown, err := ts.RetrievePropertyUserAgentStats(ctx, 10, 20, common.TimePeriodToday)
+	if err != nil || breakdown.UniqueClients != 9 {
+		t.Errorf("expected 9 clients across all versions, got %+v: %v", breakdown, err)
+	}
+	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.RequestShare != 8.0/9 || network.Verified != 1 || network.Failed != 0 {
+		t.Errorf("unexpected network: %+v", network)
+	}
+	if other, err := ts.RetrievePropertyRequesterStats(ctx, 6, 10, 20, common.TimePeriodToday); err != nil || len(other) != 0 {
+		t.Fatalf("unexpected requesters for another owner: %+v, %v", other, err)
+	}
+	for _, period := range []common.TimePeriod{common.TimePeriodWeek, common.TimePeriodMonth, common.TimePeriodYear} {
+		if got, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, period); err != nil || len(got) != len(rows) {
+			t.Errorf("%s: unexpected requesters: %+v, %v", period, got, err)
+		}
+	}
+	if _, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, common.TimePeriod(-1)); !errors.Is(err, ErrUnsupportedPeriod) {
+		t.Errorf("expected unsupported period, got %v", err)
+	}
+}
+
 func TestTimeSeriesDBPingNilClickhouse(t *testing.T) {
 	ts := NewTimeSeries(nil, nil)
 	err := ts.Ping(context.Background())
 	if !errors.Is(err, ErrClickHouseNotConfigured) {
 		t.Errorf("expected ErrClickHouseNotConfigured, got %v", err)
+	}
+}
+
+func TestRequesterNetworkTies(t *testing.T) {
+	ts := NewMemoryTimeSeries()
+	ctx := t.Context()
+	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	for i, prefix := range []uint64{0xc00002, 0x0a0001, 0x020001} {
+		if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
+			OrgID:      1,
+			PropertyID: 2,
+			PuzzleID:   uint64(i + 1),
+			ExpiresAt:  yesterday,
+			IPFamily:   4,
+			IPPrefix:   prefix,
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := ts.RetrievePropertyRequesterStats(ctx, 0, 1, 2, common.TimePeriodToday)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 4 || rows[0].Issued != 3 || rows[1].Network != "2.0.0.0/16" || rows[1].RequestShare != 1.0/3 {
+		t.Fatalf("expected tied networks in address order, got %+v", rows)
 	}
 }
 

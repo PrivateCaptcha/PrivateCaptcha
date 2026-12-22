@@ -16,9 +16,17 @@ type PropertyStatsResponse struct {
 
 //easyjson:json
 type PropertyUserAgentStatsResponse struct {
-	Browsers []common.UserAgentCount `json:"browsers"`
-	OSes     []common.UserAgentCount `json:"oses"`
-	Devices  []common.UserAgentCount `json:"devices"`
+	Browsers      []common.UserAgentCount `json:"browsers"`
+	OSes          []common.UserAgentCount `json:"oses"`
+	Devices       []common.UserAgentCount `json:"devices"`
+	UniqueClients uint64                  `json:"uniqueClients"`
+}
+
+//easyjson:json
+type PropertyRequesterStatsResponse struct {
+	Requesters     []common.RequesterStat `json:"requesters"`
+	UniqueNetworks uint64                 `json:"uniqueNetworks"`
+	UniqueClients  uint64                 `json:"uniqueClients"`
 }
 
 type FormStatsPoint = PropertyStatsPoint
