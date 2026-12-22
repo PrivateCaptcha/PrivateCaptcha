@@ -1446,15 +1446,13 @@ func requesterNetwork(family uint8, prefix uint64) string {
 }
 
 func requesterStatsRange(period common.TimePeriod) (time.Time, time.Time, error) {
-	if period != common.TimePeriodToday && period != common.TimePeriodWeek {
-		return time.Time{}, time.Time{}, ErrUnsupportedPeriod
-	}
 	until := time.Now().UTC().Truncate(24 * time.Hour)
 	from, err := propertyPuzzleStatsStart(until, period)
 	return from, until, err
 }
 
-// Use published daily counts. Only user-agent rows include requests without a known network.
+// Monthly tables have no property ID. Use daily counts for all periods, including the last year.
+// Only user-agent rows include requests without a known network.
 const propertyRequesterStatsQuery = `
 WITH family != 0 AS is_network
 SELECT os, browser, browser_major, family, network, issued, verified, failed,
@@ -1726,14 +1724,11 @@ LIMIT {limit_val:UInt32};`, FormSubmitLogTableName1h)
 
 // PropertyRuleStatsStart returns the first UTC daily bucket for a rule report.
 func PropertyRuleStatsStart(now time.Time, period common.TimePeriod) (time.Time, error) {
-	switch period {
-	case common.TimePeriodWeek:
-		return now.UTC().AddDate(0, 0, -7).Truncate(24 * time.Hour), nil
-	case common.TimePeriodMonth:
-		return now.UTC().AddDate(0, -1, 0).Truncate(24 * time.Hour), nil
-	default:
-		return time.Time{}, ErrUnsupportedPeriod
+	if period == common.TimePeriodYear {
+		// The annual report includes today's partial bucket.
+		return now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -364), nil
 	}
+	return propertyPuzzleStatsStart(now, period)
 }
 
 type cachedPropertyRuleStats struct {
@@ -1893,13 +1888,13 @@ func (ts *TimeSeriesDB) DeletePropertiesData(ctx context.Context, propertyIDs []
 	tnow := time.Now().UTC()
 	timeFrom := propertyStatsTodayStart(tnow)
 	strCacheKey := timeFrom.Format(time.DateTime)
-	weekStart, _ := PropertyRuleStatsStart(tnow, common.TimePeriodWeek)
-	monthStart, _ := PropertyRuleStatsStart(tnow, common.TimePeriodMonth)
 	for _, propertyID := range propertyIDs {
 		cacheKey := propertyStatsCacheKey(propertyID, strCacheKey)
 		_ = ts.Cache.Delete(ctx, cacheKey)
-		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, weekStart))
-		_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, monthStart))
+		for _, period := range []common.TimePeriod{common.TimePeriodToday, common.TimePeriodWeek, common.TimePeriodMonth, common.TimePeriodYear} {
+			from, _ := PropertyRuleStatsStart(tnow, period)
+			_ = ts.Cache.Delete(ctx, propertyRuleStatsCacheKey(propertyID, from))
+		}
 	}
 
 	return ts.lightDelete(ctx, tables, "property_id", ids)

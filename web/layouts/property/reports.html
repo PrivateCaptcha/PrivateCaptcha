@@ -1,3 +1,4 @@
+<div class="contents" x-data="propertyReports()">
 {{template "property-tabs.html" (dict "Root" . "ActiveTab" "reports")}}
 
 {{define "property-user-agent-chart"}}
@@ -17,40 +18,8 @@
 {{end}}
 
 <div class="pc-chart-card overflow-hidden mt-12">
-    <div class="px-4 pt-5 sm:px-6 relative z-0" x-data="chartComponent()">
-        <div class="flex flex-wrap items-center justify-between">
-            <p class="text-base font-bold text-pc-grey-950 lg:order-1">Captcha Requests</p>
-
-            <nav class="flex items-center justify-center mt-4 space-x-1 2xl:order-2 lg:order-3 md:mt-0 lg:mt-4 sm:space-x-2 2xl:mt-0">
-                <a href="#" title=""
-                    @click.prevent="if (!isPeriodLoading) { period = '1y'; updateChart() }"
-                    :class="[period == '1y' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent', isPeriodLoading ? 'pointer-events-none opacity-50' : '']"
-                    class="pc-period-filter">
-                    12 Months
-                </a>
-
-                <a href="#" title=""
-                    @click.prevent="if (!isPeriodLoading) { period = '30d'; updateChart() }"
-                    :class="[period == '30d' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent', isPeriodLoading ? 'pointer-events-none opacity-50' : '']"
-                    class="pc-period-filter">
-                    30 Days
-                </a>
-
-                <a href="#" title=""
-                    @click.prevent="if (!isPeriodLoading) { period = '7d'; updateChart() }"
-                    :class="[period == '7d' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent', isPeriodLoading ? 'pointer-events-none opacity-50' : '']"
-                    class="pc-period-filter">
-                    7 Days
-                </a>
-
-                <a href="#" title=""
-                    @click.prevent="if (!isPeriodLoading) { period = '24h'; updateChart() }"
-                    :class="[period == '24h' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent', isPeriodLoading ? 'pointer-events-none opacity-50' : '']"
-                    class="pc-period-filter">
-                    24 Hours
-                </a>
-            </nav>
-        </div>
+    <div class="px-4 pt-5 sm:px-6 relative z-0" x-data="chartComponent()" x-effect="updateChart(reportPeriod, reportController.signal)">
+        <h2 class="text-base font-bold text-pc-grey-950">Captcha Requests</h2>
 
         <div>
             <dl class="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-3">
@@ -88,18 +57,9 @@
 </div>
 
 <section class="pc-chart-card overflow-hidden mt-12 px-4 py-5 sm:px-6" aria-labelledby="requester-heading"
-    x-data="requesterComponent()" data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.RequesterStatsEndpoint }}">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="requester-heading" class="text-base font-bold text-pc-grey-950">Top Requesters</h2>
-        <div role="group" aria-label="Requester report period" class="flex space-x-1 sm:space-x-2">
-            <button type="button" class="pc-period-filter disabled:opacity-50" :disabled="isLoading"
-                :aria-pressed="period === '7d'" @click="load('7d')"
-                :class="period === '7d' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent'">7 Days</button>
-            <button type="button" class="pc-period-filter disabled:opacity-50" :disabled="isLoading"
-                :aria-pressed="period === '24h'" @click="load('24h')"
-                :class="period === '24h' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent'">24 Hours</button>
-        </div>
-    </div>
+    x-data="requesterComponent()" x-effect="load(reportPeriod, reportController.signal)"
+    data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.RequesterStatsEndpoint }}">
+    <h2 id="requester-heading" class="text-base font-bold text-pc-grey-950">Top Requesters</h2>
     <div class="relative mt-5 min-h-16" :aria-busy="isLoading" aria-live="polite">
         <div x-show="isLoading">{{template "property-stats-spinner" "requester-spinner"}}</div>
         <p x-cloak x-show="!isLoading && !rows.length" class="py-4 text-sm text-pc-grey-600"
@@ -110,29 +70,30 @@
                 <thead>
                     <tr class="border-b border-dashed border-pc-grey-250 bg-pc-blue-50">
                         <th scope="col" class="pc-table-head px-3">Requester</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Issued</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Verified</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Failed</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Verification rate</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Request share</th>
+                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasIssued">Issued</th>
+                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasVerified">Verified</th>
+                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasFailed">Failed</th>
+                        <th scope="col" class="pc-table-head px-3 !text-right" x-show="hasIssued && hasVerified">Verification rate</th>
                     </tr>
                 </thead>
                 <tbody class="pc-table-divide bg-white text-right tabular-nums text-pc-grey-800">
                     <template x-for="row in rows">
                         <tr>
                             <th scope="row" class="px-3 py-3 text-left font-medium text-pc-grey-950">
-                                <span class="block text-xs text-pc-grey-600" x-text="row.network ? 'Network' : 'User agent'"></span>
-                                <span x-text="requesterName(row)"></span>
-                            </th>
-                            <td class="px-3" x-text="row.issued.toLocaleString()"></td>
-                            <td class="px-3" x-text="row.verified.toLocaleString()"></td>
-                            <td class="px-3" x-text="row.failed.toLocaleString()"></td>
-                            <td class="px-3" x-text="verificationRate(row.verified, row.issued)"></td>
-                            <td class="px-3">
-                                <div class="pc-share-bar relative min-w-24" role="img" tabindex="0" :aria-label="requestShare(row)">
-                                    <span class="min-w-px" :style="{ width: (100 * row.requestShare) + '%' }"></span>
+                                <div class="flex justify-between gap-4">
+                                    <span x-text="requesterName(row)"></span>
+                                    <span x-show="row.requestShare != null" class="font-normal text-pc-grey-800">
+                                        <span class="sr-only">Request share: </span><span x-text="requestShare(row)"></span>
+                                    </span>
                                 </div>
-                            </td>
+                                <div x-show="row.requestShare != null" class="pc-share-bar mt-1" aria-hidden="true">
+                                    <span class="min-w-px !h-1" :style="{ width: (100 * row.requestShare) + '%' }"></span>
+                                </div>
+                            </th>
+                            <td class="px-3" x-show="hasIssued" x-text="row.issued?.toLocaleString()"></td>
+                            <td class="px-3" x-show="hasVerified" x-text="row.verified?.toLocaleString()"></td>
+                            <td class="px-3" x-show="hasFailed" x-text="row.failed?.toLocaleString()"></td>
+                            <td class="px-3" x-show="hasIssued && hasVerified" x-text="verificationRate(row.verified, row.issued)"></td>
                         </tr>
                     </template>
                 </tbody>
@@ -143,26 +104,8 @@
 
 {{ if and $.Platform.Enterprise $.Params.IncludeRules }}
 <div class="pc-chart-card overflow-hidden mt-12">
-    <div class="px-4 pt-5 sm:px-6 relative z-0" x-data="ruleChartComponent()">
-        <div class="flex flex-wrap items-center justify-between">
-            <p class="text-base font-bold text-pc-grey-950 lg:order-1">Rule Usage</p>
-
-            <nav class="flex items-center justify-center mt-4 space-x-1 2xl:order-2 lg:order-3 md:mt-0 lg:mt-4 sm:space-x-2 2xl:mt-0">
-                <a href="#" title=""
-                    @click="if (!isLoading) { period = '30d'; updateRuleChart() }"
-                    :class="[period == '30d' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent', isLoading ? 'pointer-events-none opacity-50' : '']"
-                    class="pc-period-filter">
-                    30 Days
-                </a>
-
-                <a href="#" title=""
-                    @click="if (!isLoading) { period = '7d'; updateRuleChart() }"
-                    :class="[period == '7d' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent', isLoading ? 'pointer-events-none opacity-50' : '']"
-                    class="pc-period-filter">
-                    7 Days
-                </a>
-            </nav>
-        </div>
+    <div class="px-4 pt-5 sm:px-6 relative z-0" x-data="ruleChartComponent()" x-effect="updateRuleChart(reportPeriod, reportController.signal)">
+        <h2 class="text-base font-bold text-pc-grey-950">Rule Usage</h2>
 
         <div>
             <dl class="mt-5 grid grid-cols-1 gap-5">
@@ -185,12 +128,8 @@
             </template>
         </ul>
 
-        <div x-cloak x-show="isLoading" class="absolute inset-0 flex justify-center items-center z-10">
-            <svg id="rules-spinner" class="animate-spin h-10 w-10 text-pc-grey-600" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
-                <circle class="opacity-25 " cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-            </svg>
-        </div>
+        <div x-cloak x-show="isLoading">{{template "property-stats-spinner" "rules-spinner"}}</div>
     </div>
 </div>
 {{ end }}
+</div>

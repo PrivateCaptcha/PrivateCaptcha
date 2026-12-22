@@ -288,8 +288,13 @@ func stubPropertyRequesterStatsHandler(w http.ResponseWriter, r *http.Request) {
 	rows := []common.RequesterStat{}
 	if !previewWithoutData(r) {
 		days := uint64(1)
-		if r.PathValue(common.ParamPeriod) == portal.PeriodEndpointWeek {
+		switch r.PathValue(common.ParamPeriod) {
+		case portal.PeriodEndpointWeek:
 			days = 7
+		case portal.PeriodEndpointMonth:
+			days = 30
+		case portal.PeriodEndpointYear:
+			days = 365
 		}
 		rows = []common.RequesterStat{
 			{
@@ -387,16 +392,22 @@ func stubRuleStatsHandler(w http.ResponseWriter, r *http.Request) {
 	for index, name := range names {
 		series = append(series, &portal.AccountStatsSeries{Name: name, Index: index})
 	}
-	days := 7
-	if r.PathValue(common.ParamPeriod) == portal.PeriodEndpointMonth {
-		days = 30
+	period := r.PathValue(common.ParamPeriod)
+	buckets, _ := stubPropertyStatsPeriod(period)
+	if period == portal.PeriodEndpointToday {
+		buckets = 1
+		now = now.AddDate(0, 0, -1)
 	}
-	data := make([]*portal.AccountStatsPoint, 0, days*len(series))
-	for i := days - 1; i >= 0; i-- {
+	data := make([]*portal.AccountStatsPoint, 0, buckets*len(series))
+	for i := buckets - 1; i >= 0; i-- {
+		date := now.AddDate(0, 0, -i)
+		if period == portal.PeriodEndpointYear {
+			date = time.Date(now.Year(), now.Month()-time.Month(i), 1, 0, 0, 0, 0, time.UTC)
+		}
 		for index := range series {
 			data = append(data, &portal.AccountStatsPoint{
-				Date:   now.AddDate(0, 0, -i).Unix(),
-				Value:  (days - i) * (len(series) - index),
+				Date:   date.Unix(),
+				Value:  (buckets - i) * (len(series) - index),
 				Series: index,
 			})
 		}

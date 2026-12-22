@@ -79,7 +79,12 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	if other, err := ts.RetrievePropertyRequesterStats(ctx, 6, 10, 20, common.TimePeriodToday); err != nil || len(other) != 0 {
 		t.Fatalf("unexpected requesters for another owner: %+v, %v", other, err)
 	}
-	if _, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, common.TimePeriodMonth); !errors.Is(err, ErrUnsupportedPeriod) {
+	for _, period := range []common.TimePeriod{common.TimePeriodWeek, common.TimePeriodMonth, common.TimePeriodYear} {
+		if got, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, period); err != nil || len(got) != len(rows) {
+			t.Errorf("%s: unexpected requesters: %+v, %v", period, got, err)
+		}
+	}
+	if _, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, common.TimePeriod(-1)); !errors.Is(err, ErrUnsupportedPeriod) {
 		t.Errorf("expected unsupported period, got %v", err)
 	}
 }

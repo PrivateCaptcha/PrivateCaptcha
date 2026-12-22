@@ -91,7 +91,7 @@
     <div class="mx-auto max-w-7xl px-4 pb-12 sm:px-6 lg:px-8 flex flex-1">
         <div class="pc-content-card flex flex-1">
             <div class="pc-tab-content">
-                <div id="property-tabs" class="flex-1 flex flex-col" hx-on::after-swap="window.privateCaptcha.setup()">
+                <div id="property-tabs" class="flex-1 flex flex-col" x-data="{ reportPeriod: '24h' }" hx-on::after-swap="window.privateCaptcha.setup()">
                     {{- if eq .Params.Tab 1 -}}
                     {{template "integrations.html" .}}
                     {{- else if eq .Params.Tab 2 -}}

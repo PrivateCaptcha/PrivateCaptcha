@@ -225,47 +225,23 @@ func (s *Server) shouldIncludeRulesChart(ctx context.Context, org *dbgen.Organiz
 }
 
 func (s *Server) getPropertyRuleStats(w http.ResponseWriter, r *http.Request) {
+	org, property, period := s.propertyStatsScope(w, r)
+	if property == nil {
+		return
+	}
 	ctx := r.Context()
-
-	user, err := s.SessionUser(ctx, s.Session(w, r))
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-		return
-	}
-
-	// we fetch full org and property to verify parameters as they should be cached anyways, if correct
-	org, level, err := s.Org(user, r)
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
-	}
-
-	if level.Valid && level.AccessLevel == dbgen.AccessLevelInvited {
-		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-		return
-	}
-
-	property, err := s.Property(org, r)
-	if err != nil {
-		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return
-	}
-
-	periodStr := r.PathValue(common.ParamPeriod)
-	var period common.TimePeriod
-	switch periodStr {
-	case PeriodEndpointWeek:
-		period = common.TimePeriodWeek
-	case PeriodEndpointMonth:
-		period = common.TimePeriodMonth
-	default:
-		slog.ErrorContext(ctx, "Incorrect period argument for rule stats", "period", periodStr)
-		period = common.TimePeriodWeek
-	}
-
 	today := time.Now().UTC().Truncate(24 * time.Hour)
-	from, _ := db.PropertyRuleStatsStart(today, period)
+	from, err := db.PropertyRuleStatsStart(today, period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Invalid property rule stats period", "period", period, common.ErrAttr(err))
+		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
+		return
+	}
 	until := today.AddDate(0, 0, 1)
+	if period == common.TimePeriodToday {
+		// The smallest rule bucket is one UTC day.
+		until = today
+	}
 	points, err := s.TimeSeries.RetrievePropertyRuleStatsByPeriod(ctx, property.OrgOwnerID.Int32, org.ID, property.ID, from)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to retrieve property rule stats", common.ErrAttr(err))
@@ -276,7 +252,7 @@ func (s *Server) getPropertyRuleStats(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	response := s.buildPropertyRuleStatsResponse(ctx, org, property, from, until, points)
+	response := s.buildPropertyRuleStatsResponse(ctx, org, property, period, from, until, points)
 	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
 }
 
@@ -284,6 +260,7 @@ func (s *Server) buildPropertyRuleStatsResponse(
 	ctx context.Context,
 	org *dbgen.Organization,
 	property *dbgen.Property,
+	period common.TimePeriod,
 	from, until time.Time,
 	points []common.RuleTimeCount,
 ) *PropertyRuleStatsResponse {
@@ -372,6 +349,13 @@ func (s *Server) buildPropertyRuleStatsResponse(
 		date  int64
 		index int
 	}
+	first := from
+	months, days := 0, 1
+	if period == common.TimePeriodYear {
+		// Older installations may only have a few months of retained rule counts.
+		first = until
+		months, days = 1, 0
+	}
 	counts := make(map[bucket]uint64)
 	for _, point := range points {
 		if !inWindow(point.Timestamp) {
@@ -381,10 +365,17 @@ func (s *Server) buildPropertyRuleStatsResponse(
 		if !ok {
 			index = len(ruleIDs) // Other
 		}
-		counts[bucket{date: point.Timestamp.Unix(), index: index}] += point.Count
+		date := point.Timestamp.UTC()
+		if period == common.TimePeriodYear {
+			date = time.Date(date.Year(), date.Month(), 1, 0, 0, 0, 0, time.UTC)
+			if date.Before(first) {
+				first = date
+			}
+		}
+		counts[bucket{date: date.Unix(), index: index}] += point.Count
 	}
 
-	for day := from; day.Before(until); day = day.AddDate(0, 0, 1) {
+	for day := first; day.Before(until); day = day.AddDate(0, months, days) {
 		date := day.Unix()
 		var total int
 		for index := range response.Series {

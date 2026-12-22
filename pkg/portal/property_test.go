@@ -1210,12 +1210,16 @@ func TestPropertyRuleCountsByID(t *testing.T) {
 		}
 		checkRuleCount(common.TimePeriodWeek, 2)  // Warm cache.
 		checkRuleCount(common.TimePeriodMonth, 3) // Cold cache for a different period.
+		checkRuleCount(common.TimePeriodToday, 3)
+		checkRuleCount(common.TimePeriodYear, 3)
 
 		if err := timeSeries.DeletePropertiesData(ctx, []int32{property.ID}); err != nil {
 			t.Fatal(err)
 		}
 		checkRuleCount(common.TimePeriodWeek, 0)
 		checkRuleCount(common.TimePeriodMonth, 0)
+		checkRuleCount(common.TimePeriodToday, 0)
+		checkRuleCount(common.TimePeriodYear, 0)
 	})
 }
 
@@ -1388,7 +1392,7 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 	}
 	fetch := func(period string, status int) []common.RequesterStat {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/requesterstats/%s",
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/reqstats/%s",
 			server.IDHasher.Encrypt(int(org.ID)), server.IDHasher.Encrypt(int(property.ID)), period), nil)
 		req.AddCookie(cookie)
 		w := httptest.NewRecorder()
@@ -1404,7 +1408,6 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 		}
 		return data.Requesters
 	}
-	fetch("30d", http.StatusBadRequest)
 	fetch("invalid", http.StatusBadRequest)
 
 	today := time.Now().UTC().Truncate(24 * time.Hour)
@@ -1462,6 +1465,19 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 	}
 	if cached := fetch("7d", http.StatusOK); !slices.Equal(cached, rows) {
 		t.Fatalf("expected cached requesters, got %+v", cached)
+	}
+	insert(180, org.ID, property.ID, 98, 4, 0xcb0071, 2000, 1000, 500)
+	insert(180, org.ID, property.ID+1, 97, 4, 0xcb0071, 5000, 4000, 3000)
+	for period, total := range map[string]float64{"30d": 2630, "1y": 4630} {
+		rows := fetch(period, http.StatusOK)
+		if len(rows) != 10 {
+			t.Fatalf("%s: expected both groups of five, got %+v", period, rows)
+		}
+		for _, row := range rows {
+			if row.RequestShare != float64(row.Issued)/total {
+				t.Errorf("%s: incorrect share of %.0f requests: %+v", period, total, row)
+			}
+		}
 	}
 }
 
@@ -1529,6 +1545,7 @@ func TestGetPropertyRuleStats(t *testing.T) {
 		addMatches(rule.ID, day, 8-i)
 		if i == 7 {
 			addMatches(rule.ID, day.AddDate(0, 0, -14), 9)
+			addMatches(rule.ID, day.AddDate(0, 0, -180), 10)
 		}
 	}
 	// Rule 1 is cached individually, Rule 2 only in the raw property list,
@@ -1552,8 +1569,10 @@ func TestGetPropertyRuleStats(t *testing.T) {
 		names    []string
 		counts   []uint64
 	}{
+		{PeriodEndpointToday, []string{"Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Unknown Rule #2", "Other"}, []uint64{7, 6, 5, 4, 3, 3}},
 		{PeriodEndpointWeek, []string{"Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Unknown Rule #2", "Other"}, []uint64{7, 6, 5, 4, 3, 3}},
 		{PeriodEndpointMonth, []string{"Rule 7", "Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Other"}, []uint64{10, 7, 6, 5, 4, 5}},
+		{PeriodEndpointYear, []string{"Rule 7", "Rule 1", "Rule 2", "Unknown Rule #1", "Rule 4", "Other"}, []uint64{20, 7, 6, 5, 4, 5}},
 	}
 
 	for _, p := range periods {
@@ -1599,8 +1618,22 @@ func TestGetPropertyRuleStats(t *testing.T) {
 			for _, point := range stats.Usage {
 				total += uint64(point.Value)
 			}
-			if total != wantTotal || len(stats.Usage) < 7 {
-				t.Errorf("got %d matches across %d daily buckets, want %d matches and zero-filled days", total, len(stats.Usage), wantTotal)
+			if total != wantTotal {
+				t.Errorf("got %d matches, want %d", total, wantTotal)
+			}
+			switch p.endpoint {
+			case PeriodEndpointToday:
+				if len(stats.Usage) != 1 || stats.Usage[0].Date != day.Unix() {
+					t.Errorf("expected yesterday's bucket, got %+v", stats.Usage)
+				}
+			case PeriodEndpointYear:
+				if len(stats.Usage) < 6 || len(stats.Usage) > 13 || time.Unix(stats.Usage[0].Date, 0).UTC().Day() != 1 {
+					t.Errorf("expected monthly buckets, got %+v", stats.Usage)
+				}
+			default:
+				if len(stats.Usage) < 7 {
+					t.Errorf("expected zero-filled days, got %d", len(stats.Usage))
+				}
 			}
 		})
 	}
@@ -4277,6 +4310,46 @@ func TestGetPropertyRuleStatsKeepsMonthEndWindow(t *testing.T) {
 	})
 }
 
+func TestPropertyRuleStatsYear(t *testing.T) {
+	now := time.Date(2026, time.December, 22, 14, 0, 0, 0, time.UTC)
+	from, err := db.PropertyRuleStatsStart(now, common.TimePeriodYear)
+	until := now.Truncate(24*time.Hour).AddDate(0, 0, 1)
+	if err != nil || until.Sub(from) != 365*24*time.Hour {
+		t.Errorf("expected 365 days through today, got %v to %v: %v", from, until, err)
+	}
+	cache := db.NewStaticCache[db.CacheKey, any](10, &db.CacheMissingValue{})
+	s := &Server{Store: db.NewBusinessEx(nil, cache)}
+	october := time.Date(2026, time.October, 1, 0, 0, 0, 0, time.UTC)
+	points := []common.RuleTimeCount{
+		{
+			Timestamp: october,
+			Count:     2,
+		},
+		{
+			Timestamp: october.AddDate(0, 0, 30),
+			Count:     3,
+		},
+		{
+			Timestamp: until.AddDate(0, 0, -1),
+			Count:     4,
+		},
+		{
+			Timestamp: until,
+			Count:     10,
+		},
+	}
+	response := s.buildPropertyRuleStatsResponse(t.Context(), &dbgen.Organization{ID: 1}, &dbgen.Property{ID: 2},
+		common.TimePeriodYear, from, until, points)
+	if len(response.Usage) != 3 {
+		t.Fatalf("expected October through December, got %d months", len(response.Usage))
+	}
+	for i, want := range []int{5, 0, 4} {
+		if got := response.Usage[i]; got.Date != october.AddDate(0, i, 0).Unix() || got.Value != want {
+			t.Errorf("month %d: unexpected usage %+v", i, got)
+		}
+	}
+}
+
 func TestBuildPropertyRuleStatsResponseUsesCachedOrgRules(t *testing.T) {
 	ctx := t.Context()
 	cache := db.NewStaticCache[db.CacheKey, any](10, &db.CacheMissingValue{})
@@ -4298,7 +4371,7 @@ func TestBuildPropertyRuleStatsResponseUsesCachedOrgRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	day := time.Now().UTC().Truncate(24 * time.Hour)
-	response := s.buildPropertyRuleStatsResponse(ctx, org, property, day, day.AddDate(0, 0, 1), []common.RuleTimeCount{
+	response := s.buildPropertyRuleStatsResponse(ctx, org, property, common.TimePeriodToday, day, day.AddDate(0, 0, 1), []common.RuleTimeCount{
 		{
 			Timestamp: day,
 			RuleID:    3,
@@ -4354,7 +4427,7 @@ func TestBuildPropertyRuleStatsResponseRanksDisplayedDays(t *testing.T) {
 		})
 
 		until := today.AddDate(0, 0, 1)
-		sameDay := s.buildPropertyRuleStatsResponse(ctx, org, property, oldestDay, until, points)
+		sameDay := s.buildPropertyRuleStatsResponse(ctx, org, property, common.TimePeriodWeek, oldestDay, until, points)
 		if len(sameDay.Series) != 6 || sameDay.Series[5].Name != "Other" || len(sameDay.Usage) != 8 {
 			t.Fatal("expected five named rules and Other across eight daily buckets")
 		}
@@ -4363,7 +4436,7 @@ func TestBuildPropertyRuleStatsResponseRanksDisplayedDays(t *testing.T) {
 		}
 
 		time.Sleep(time.Second)
-		nextDay := s.buildPropertyRuleStatsResponse(ctx, org, property, oldestDay.AddDate(0, 0, 1), until.AddDate(0, 0, 1), points)
+		nextDay := s.buildPropertyRuleStatsResponse(ctx, org, property, common.TimePeriodWeek, oldestDay.AddDate(0, 0, 1), until.AddDate(0, 0, 1), points)
 		if len(nextDay.Series) != 1 || nextDay.Series[0].Name != "Recent rule" {
 			t.Fatalf("expected only the recent rule after midnight, got %d series", len(nextDay.Series))
 		}

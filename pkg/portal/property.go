@@ -643,50 +643,35 @@ func (s *Server) maybeCreateOnboardingAPIKey(sess *session.Session, r *http.Requ
 	return secret, auditEvents
 }
 
-func (s *Server) propertyStatsScope(w http.ResponseWriter, r *http.Request) (*dbgen.Property, common.TimePeriod) {
+func (s *Server) propertyStatsScope(w http.ResponseWriter, r *http.Request) (*dbgen.Organization, *dbgen.Property, common.TimePeriod) {
 	ctx := r.Context()
 
 	user, err := s.SessionUser(ctx, s.Session(w, r))
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusUnauthorized), http.StatusUnauthorized)
-		return nil, 0
+		return nil, nil, 0
 	}
 
 	// we fetch full org and property to verify parameters as they should be cached anyways, if correct
 	org, level, err := s.Org(user, r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return nil, 0
+		return nil, nil, 0
 	}
 
 	if level.Valid && level.AccessLevel == dbgen.AccessLevelInvited {
 		slog.WarnContext(ctx, "User is only invited, not a member of this org", "orgID", org.ID, "userID", user.ID)
 		http.Error(w, http.StatusText(http.StatusForbidden), http.StatusForbidden)
-		return nil, 0
+		return nil, nil, 0
 	}
 
 	property, err := s.Property(org, r)
 	if err != nil {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
-		return nil, 0
+		return nil, nil, 0
 	}
 
-	periodStr := r.PathValue(common.ParamPeriod)
-	var period common.TimePeriod
-	switch periodStr {
-	case PeriodEndpointToday:
-		period = common.TimePeriodToday
-	case PeriodEndpointWeek:
-		period = common.TimePeriodWeek
-	case PeriodEndpointMonth:
-		period = common.TimePeriodMonth
-	case PeriodEndpointYear:
-		period = common.TimePeriodYear
-	default:
-		slog.ErrorContext(ctx, "Incorrect period argument", "period", periodStr)
-		period = common.TimePeriodToday
-	}
-	return property, period
+	return org, property, periodFromPath(ctx, r)
 }
 
 func hasPropertyStatsData(stats []*common.TimePeriodStat) bool {
@@ -696,7 +681,7 @@ func hasPropertyStatsData(stats []*common.TimePeriodStat) bool {
 }
 
 func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
-	property, period := s.propertyStatsScope(w, r)
+	_, property, period := s.propertyStatsScope(w, r)
 	if property == nil {
 		return
 	}
@@ -726,7 +711,7 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Request) {
-	property, period := s.propertyStatsScope(w, r)
+	_, property, period := s.propertyStatsScope(w, r)
 	if property == nil {
 		return
 	}
@@ -766,12 +751,12 @@ func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Reques
 
 func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Request) {
 	switch r.PathValue(common.ParamPeriod) {
-	case PeriodEndpointToday, PeriodEndpointWeek:
+	case PeriodEndpointToday, PeriodEndpointWeek, PeriodEndpointMonth, PeriodEndpointYear:
 	default:
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
-	property, period := s.propertyStatsScope(w, r)
+	_, property, period := s.propertyStatsScope(w, r)
 	if property == nil {
 		return
 	}

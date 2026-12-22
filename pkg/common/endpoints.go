@@ -62,5 +62,5 @@ const (
 	ThrottlingEndpoint     = "throttling"
 	SearchEndpoint         = "search"
 	UserAgentStatsEndpoint = "uastats"
-	RequesterStatsEndpoint = "requesterstats"
+	RequesterStatsEndpoint = "reqstats"
 )

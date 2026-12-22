@@ -728,13 +728,8 @@ body.pc-vertical-stretch {
     @apply block h-2 rounded-pc bg-pc-pastel-300;
 }
 
-.pc-share-bar:is(:hover, :focus) > span {
+.pc-share-bar:hover > span {
     @apply bg-pc-pastel-250;
-}
-
-.pc-share-bar[aria-label]:is(:hover, :focus)::after {
-    content: attr(aria-label);
-    @apply absolute bottom-full right-0 mb-1 rounded-pc bg-pc-grey-800 px-2 text-xs text-white;
 }
 
 .pc-code-block {
