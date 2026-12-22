@@ -911,8 +911,8 @@ func TestRenderHTML(t *testing.T) {
 				Property: stubProperty("Foo", "123"),
 				Org:      stubOrg("123"),
 			},
-			selector: `[x-data="requesterComponent()"][data-stats-url="/org/123/property/1/requesterstats"] button.pc-period-filter`,
-			matches:  []string{"7 Days", "24 Hours"},
+			selector: `[x-data="requesterComponent()"][data-stats-url="/org/123/property/1/requesterstats"] button.pc-period-filter, #requester-heading, table[aria-labelledby="requester-heading"] thead th`,
+			matches:  []string{"Top Requesters", "7 Days", "24 Hours", "Requester", "Issued", "Verified", "Failed", "Success rate", "Request share"},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.IntegrationsEndpoint, "snippet-controls"},

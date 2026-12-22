@@ -21,7 +21,7 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	ts := NewMemoryTimeSeries()
 	ctx := t.Context()
 	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
-	for i := range 8 {
+	for i := range 9 {
 		record := &common.AccessRecord{
 			OrgID:        10,
 			PropertyID:   20,
@@ -32,6 +32,10 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 			BrowserMajor: uint16(i + 1),
 			IPFamily:     6,
 			IPPrefix:     0x20010db80000 + uint64(i),
+		}
+		if i == 8 {
+			record.IPFamily = 0
+			record.IPPrefix = 0
 		}
 		if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{record, record}); err != nil {
 			t.Fatal(err)
@@ -48,15 +52,25 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if err := ts.WriteVerifyLogBatch(ctx, []*common.VerifyRecord{{
+		OrgID:      10,
+		PropertyID: 20,
+		PuzzleID:   9,
+		ExpiresAt:  yesterday,
+		Status:     1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	rows, err := ts.RetrievePropertyRequesterStats(ctx, 10, 20, common.TimePeriodToday)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 6 || rows[0].BrowserMajor != 8 || rows[0].PeakShare != 1 || rows[1].BrowserMajor != 1 {
-		t.Fatalf("expected top five versions led by the only attempted puzzle, got %+v", rows)
+	if len(rows) != 6 || rows[0].BrowserMajor != 8 || rows[0].RequestShare != 1.0/9 ||
+		rows[1].BrowserMajor != 9 || rows[1].Failed != 1 || rows[2].BrowserMajor != 1 {
+		t.Fatalf("expected the verified and failed puzzles to lead the top five versions, got %+v", rows)
 	}
 	network := rows[5]
-	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.Attempted != 1 || network.Verified != 1 || network.Failed != 0 {
+	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.RequestShare != 8.0/9 || network.Verified != 1 || network.Failed != 0 {
 		t.Errorf("unexpected network: %+v", network)
 	}
 	if _, err := ts.RetrievePropertyRequesterStats(ctx, 10, 20, common.TimePeriodMonth); !errors.Is(err, ErrUnsupportedPeriod) {
@@ -92,7 +106,7 @@ func TestRequesterNetworkTies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 4 || rows[0].Issued != 3 || rows[1].Network != "2.0.0.0/16" || rows[1].PeakMetric != "issued" {
+	if len(rows) != 4 || rows[0].Issued != 3 || rows[1].Network != "2.0.0.0/16" || rows[1].RequestShare != 1.0/3 {
 		t.Fatalf("expected tied networks in address order, got %+v", rows)
 	}
 }

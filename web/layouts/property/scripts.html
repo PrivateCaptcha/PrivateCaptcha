@@ -408,13 +408,19 @@
     }
 
     function requesterComponent() {
+        const percent = new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 2 }).format;
         return {
             rows: [],
             period: '24h',
             isLoading: false,
             error: false,
-            metrics: { issued: 'requests', attempted: 'attempts', verified: 'verifications', failed: 'failures' },
-            percent: new Intl.NumberFormat(undefined, { style: 'percent', maximumFractionDigits: 1 }).format,
+            requestShare(row) {
+                return row.requestShare < 0.0001 ? '<' + percent(0.0001) : percent(row.requestShare);
+            },
+            successRate(row) {
+                const total = row.verified + row.failed;
+                return total ? percent(row.verified / total) : 'N/A';
+            },
             requesterName(row) {
                 const version = row.browserMajor ? ` ${row.browserMajor}` : '';
                 return row.network || `${row.browser || 'Unknown browser'}${version} on ${row.os || 'Unknown OS'}`;

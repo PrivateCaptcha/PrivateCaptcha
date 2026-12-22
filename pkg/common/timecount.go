@@ -51,11 +51,9 @@ type RequesterStat struct {
 	BrowserMajor uint16  `json:"browserMajor,omitempty"`
 	Network      string  `json:"network,omitempty"`
 	Issued       uint64  `json:"issued"`
-	Attempted    uint64  `json:"attempted"`
 	Verified     uint64  `json:"verified"`
 	Failed       uint64  `json:"failed"`
-	PeakShare    float64 `json:"peakShare"`
-	PeakMetric   string  `json:"peakMetric"`
+	RequestShare float64 `json:"requestShare"`
 }
 
 type OrgPropertyTimePeriodStat struct {

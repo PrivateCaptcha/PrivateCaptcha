@@ -90,7 +90,7 @@
 <section class="pc-chart-card overflow-hidden mt-12 px-4 py-5 sm:px-6" aria-labelledby="requester-heading"
     x-data="requesterComponent()" data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.RequesterStatsEndpoint }}">
     <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 id="requester-heading" class="text-base font-bold text-pc-grey-950">Suspicious Requesters</h2>
+        <h2 id="requester-heading" class="text-base font-bold text-pc-grey-950">Top Requesters</h2>
         <div role="group" aria-label="Requester report period" class="flex space-x-1 sm:space-x-2">
             <button type="button" class="pc-period-filter disabled:opacity-50" :disabled="isLoading"
                 :aria-pressed="period === '7d'" @click="load('7d')"
@@ -100,10 +100,6 @@
                 :class="period === '24h' ? 'text-pc-green border-pc-green' : 'text-pc-grey-600 border-transparent'">24 Hours</button>
         </div>
     </div>
-    <p class="mt-2 text-sm text-pc-grey-600">
-        User agents and networks ranked separately by their largest share of issued, attempted, verified or failed puzzles.
-        Based on puzzle expiration dates through yesterday (UTC).
-    </p>
     <div class="relative mt-5 min-h-16" :aria-busy="isLoading" aria-live="polite">
         <div x-show="isLoading">{{template "property-stats-spinner" "requester-spinner"}}</div>
         <p x-cloak x-show="!isLoading && !rows.length" class="py-4 text-sm text-pc-grey-600"
@@ -115,11 +111,10 @@
                     <tr class="border-b border-dashed border-pc-grey-250 bg-pc-blue-50">
                         <th scope="col" class="pc-table-head px-3">Requester</th>
                         <th scope="col" class="pc-table-head px-3 !text-right">Issued</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Attempted</th>
                         <th scope="col" class="pc-table-head px-3 !text-right">Verified</th>
                         <th scope="col" class="pc-table-head px-3 !text-right">Failed</th>
                         <th scope="col" class="pc-table-head px-3 !text-right">Success rate</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Largest share</th>
+                        <th scope="col" class="pc-table-head px-3 !text-right">Request share</th>
                     </tr>
                 </thead>
                 <tbody class="pc-table-divide bg-white text-right tabular-nums text-pc-grey-800">
@@ -130,11 +125,17 @@
                                 <span x-text="requesterName(row)"></span>
                             </th>
                             <td class="px-3" x-text="row.issued.toLocaleString()"></td>
-                            <td class="px-3" x-text="row.attempted.toLocaleString()"></td>
                             <td class="px-3" x-text="row.verified.toLocaleString()"></td>
                             <td class="px-3" x-text="row.failed.toLocaleString()"></td>
-                            <td class="px-3" x-text="row.attempted ? percent(row.verified / row.attempted) : 'N/A'"></td>
-                            <td class="px-3 font-medium" x-text="percent(row.peakShare) + ' of ' + metrics[row.peakMetric]"></td>
+                            <td class="px-3" x-text="successRate(row)"></td>
+                            <td class="px-3">
+                                <div class="flex items-center justify-end gap-2">
+                                    <div class="h-2 w-24 rounded-pc bg-pc-pastel-80" aria-hidden="true">
+                                        <div class="h-full min-w-px rounded-pc bg-pc-green" :style="{ width: (100 * row.requestShare) + '%' }"></div>
+                                    </div>
+                                    <span class="w-16" x-text="requestShare(row)"></span>
+                                </div>
+                            </td>
                         </tr>
                     </template>
                 </tbody>

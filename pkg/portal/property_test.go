@@ -1425,10 +1425,13 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 	insert(1, org.ID, property.ID+1, 1, 4, 1, 1000, 0, 0)
 	insert(1, org.ID, property.ID, 120, 4, 0xc00002, 10, 5, 5)
 	insert(1, org.ID, property.ID, 120, 4, 0xc00003, 10, 0, 0)
+	// Requests without a network still contribute to the denominator for both kinds of requester.
+	insert(1, org.ID, property.ID, 120, 0, 0, 1, 0, 0)
 	insert(1, org.ID, property.ID, 121, 6, 0x20010db8abcd, 2, 2, 0)
 	rows := fetch("24h", http.StatusOK)
 	if len(rows) != 4 || rows[0].OS != "Linux" || rows[0].Browser != "Firefox" || rows[0].BrowserMajor != 120 ||
-		rows[0].Issued != 20 || rows[0].Attempted != 5 || rows[0].Verified != 5 || rows[1].Failed != 2 ||
+		rows[0].Issued != 21 || rows[0].Verified != 5 || rows[1].Failed != 2 ||
+		rows[0].RequestShare != 21.0/23 || rows[2].RequestShare != 20.0/23 ||
 		rows[2].Network != "192.0.0.0/16" || rows[2].Issued != 20 || rows[3].Network != "2001:db8::/32" {
 		t.Fatalf("unexpected daily requesters: %+v", rows)
 	}
@@ -1446,8 +1449,8 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = fetch("7d", http.StatusOK)
-	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].PeakMetric != "failed" || rows[0].PeakShare != 1 ||
-		rows[1].PeakShare != 50.0/306 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].PeakShare != 50.0/306 {
+	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].Failed != 2 || rows[0].RequestShare != 2.0/624 ||
+		rows[1].RequestShare != 100.0/624 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].RequestShare != 100.0/624 {
 		t.Fatalf("unexpected weekly requesters: %+v", rows)
 	}
 	insert(3, org.ID, property.ID, 99, 4, 1, 1000, 0, 0)

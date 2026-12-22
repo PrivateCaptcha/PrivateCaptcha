@@ -914,12 +914,6 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(in *j
 			} else {
 				out.Issued = uint64(in.Uint64())
 			}
-		case "attempted":
-			if in.IsNull() {
-				in.Skip()
-			} else {
-				out.Attempted = uint64(in.Uint64())
-			}
 		case "verified":
 			if in.IsNull() {
 				in.Skip()
@@ -932,17 +926,11 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(in *j
 			} else {
 				out.Failed = uint64(in.Uint64())
 			}
-		case "peakShare":
+		case "requestShare":
 			if in.IsNull() {
 				in.Skip()
 			} else {
-				out.PeakShare = float64(in.Float64())
-			}
-		case "peakMetric":
-			if in.IsNull() {
-				in.Skip()
-			} else {
-				out.PeakMetric = string(in.String())
+				out.RequestShare = float64(in.Float64())
 			}
 		default:
 			in.SkipRecursive()
@@ -1005,11 +993,6 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(out *
 		out.Uint64(uint64(in.Issued))
 	}
 	{
-		const prefix string = ",\"attempted\":"
-		out.RawString(prefix)
-		out.Uint64(uint64(in.Attempted))
-	}
-	{
 		const prefix string = ",\"verified\":"
 		out.RawString(prefix)
 		out.Uint64(uint64(in.Verified))
@@ -1020,14 +1003,9 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(out *
 		out.Uint64(uint64(in.Failed))
 	}
 	{
-		const prefix string = ",\"peakShare\":"
+		const prefix string = ",\"requestShare\":"
 		out.RawString(prefix)
-		out.Float64(float64(in.PeakShare))
-	}
-	{
-		const prefix string = ",\"peakMetric\":"
-		out.RawString(prefix)
-		out.String(string(in.PeakMetric))
+		out.Float64(float64(in.RequestShare))
 	}
 	out.RawByte('}')
 }
