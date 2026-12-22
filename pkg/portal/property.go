@@ -776,7 +776,7 @@ func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := r.Context()
-	rows, err := s.TimeSeries.RetrievePropertyRequesterStats(ctx, property.OrgID.Int32, property.ID, period)
+	rows, err := s.TimeSeries.RetrievePropertyRequesterStats(ctx, property.OrgOwnerID.Int32, property.OrgID.Int32, property.ID, period)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to retrieve property requester stats", "propertyID", property.ID, common.ErrAttr(err))
 		status := http.StatusInternalServerError

@@ -912,7 +912,7 @@ func TestRenderHTML(t *testing.T) {
 				Org:      stubOrg("123"),
 			},
 			selector: `[x-data="requesterComponent()"][data-stats-url="/org/123/property/1/requesterstats"] button.pc-period-filter, #requester-heading, table[aria-labelledby="requester-heading"] thead th`,
-			matches:  []string{"Top Requesters", "7 Days", "24 Hours", "Requester", "Issued", "Verified", "Failed", "Success rate", "Request share"},
+			matches:  []string{"Top Requesters", "7 Days", "24 Hours", "Requester", "Issued", "Verified", "Failed", "Verification rate", "Request share"},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.IntegrationsEndpoint, "snippet-controls"},

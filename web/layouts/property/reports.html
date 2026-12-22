@@ -113,7 +113,7 @@
                         <th scope="col" class="pc-table-head px-3 !text-right">Issued</th>
                         <th scope="col" class="pc-table-head px-3 !text-right">Verified</th>
                         <th scope="col" class="pc-table-head px-3 !text-right">Failed</th>
-                        <th scope="col" class="pc-table-head px-3 !text-right">Success rate</th>
+                        <th scope="col" class="pc-table-head px-3 !text-right">Verification rate</th>
                         <th scope="col" class="pc-table-head px-3 !text-right">Request share</th>
                     </tr>
                 </thead>
@@ -127,13 +127,10 @@
                             <td class="px-3" x-text="row.issued.toLocaleString()"></td>
                             <td class="px-3" x-text="row.verified.toLocaleString()"></td>
                             <td class="px-3" x-text="row.failed.toLocaleString()"></td>
-                            <td class="px-3" x-text="successRate(row)"></td>
+                            <td class="px-3" x-text="verificationRate(row.verified, row.issued)"></td>
                             <td class="px-3">
-                                <div class="flex items-center justify-end gap-2">
-                                    <div class="h-2 w-24 rounded-pc bg-pc-pastel-80" aria-hidden="true">
-                                        <div class="h-full min-w-px rounded-pc bg-pc-green" :style="{ width: (100 * row.requestShare) + '%' }"></div>
-                                    </div>
-                                    <span class="w-16" x-text="requestShare(row)"></span>
+                                <div class="pc-share-bar relative min-w-24" role="img" tabindex="0" :aria-label="requestShare(row)">
+                                    <span class="min-w-px" :style="{ width: (100 * row.requestShare) + '%' }"></span>
                                 </div>
                             </td>
                         </tr>

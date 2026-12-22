@@ -1454,59 +1454,41 @@ func requesterStatsRange(period common.TimePeriod) (time.Time, time.Time, error)
 	return from, until, err
 }
 
-// A completed UTC day can still be awaiting finalization. Prefer recent outcomes for
-// the entire day during publication, counting each issued puzzle only once.
-// Every request has a user-agent row, even when the network is unknown.
-const propertyRequesterStatsQuery = `WITH sources AS
+// Use published daily counts. Only user-agent rows include requests without a known network.
+const propertyRequesterStatsQuery = `
+WITH family != 0 AS is_network
+SELECT os, browser, browser_major, family, network, issued, verified, failed,
+       issued / greatest(sumIf(issued, NOT is_network) OVER (), sum(issued) OVER category) AS request_share
+FROM
 (
-    SELECT expires_on, (os, browser, browser_major, 0, 0) AS requester,
-           issued_puzzles, successful_puzzles, toUInt64(attempted_puzzles - successful_puzzles) AS failed_puzzles, 0 AS recent
+    SELECT os, browser, browser_major, 0 AS family, 0 AS network,
+           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified, sum(attempted_puzzles) - verified AS failed
     FROM privatecaptcha.puzzle_stats_user_agent_daily
     WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
-        AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
+        AND user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
+    GROUP BY os, browser, browser_major
+
     UNION ALL
-    SELECT expires_on, ('', '', 0, ip_family, ip_prefix),
-           issued_puzzles, successful_puzzles, toUInt64(attempted_puzzles - successful_puzzles), 0
+
+    SELECT '', '', 0, ip_family, bitShiftRight(ip_prefix, if(ip_family = 4, 8, 16)) AS network,
+           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified, sum(attempted_puzzles) - verified AS failed
     FROM privatecaptcha.puzzle_stats_ip_daily
     WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
-        AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32} AND ip_family IN (4, 6)
-    UNION ALL
-    WITH (os, browser, major, 0, 0) AS agent, ('', '', 0, family, prefix) AS ip
-    SELECT expires_on, requester, count(), countIf(has(statuses, 0)), countIf(notEmpty(statuses) AND NOT has(statuses, 0)), 1
-    FROM
-    (
-        SELECT expires_on, maxMerge(os) AS os, maxMerge(browser) AS browser, maxMerge(browser_major) AS major,
-               maxMerge(ip_family) AS family, maxMerge(ip_prefix) AS prefix, sumMapMerge(status_counts).1 AS statuses
-        FROM privatecaptcha.puzzle_outcomes_recent
-        WHERE expires_on >= {from:Date} AND expires_on < {until:Date} AND property_id = {property_id:UInt32}
-        GROUP BY expires_on, puzzle_id
-        HAVING maxMerge(issued) = 1 AND argMaxMerge(org_id) = {org_id:UInt32}
-    )
-    ARRAY JOIN if(family IN (4, 6), [agent, ip], [agent]) AS requester
-    GROUP BY expires_on, requester
-), counts AS
-(
-    SELECT requester.1 AS os, requester.2 AS browser, requester.3 AS major, requester.4 AS family,
-           bitShiftRight(requester.5, if(family = 4, 8, 16)) AS network,
-           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified, sum(failed_puzzles) AS failed
-    FROM (SELECT *, max(recent) OVER (PARTITION BY expires_on) AS preferred FROM sources)
-    WHERE recent = preferred
-    GROUP BY os, browser, major, family, network
-    HAVING issued > 0
+        AND user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
+        AND ip_family IN (4, 6)
+    GROUP BY ip_family, network
 )
-SELECT os, browser, major, family, network, issued, verified, failed,
-       issued / greatest(sumIf(issued, family = 0) OVER (), sum(issued) OVER category) AS request_share
-FROM counts
-WINDOW category AS (PARTITION BY family != 0)
-ORDER BY family != 0,
+WHERE issued > 0
+WINDOW category AS (PARTITION BY is_network)
+ORDER BY is_network,
          greatest(issued / sum(issued) OVER category,
                   verified / greatest(sum(verified) OVER category, 1),
                   failed / greatest(sum(failed) OVER category, 1)) DESC,
-         issued DESC, os, browser, major, family, network
-LIMIT 5 BY family != 0
+         issued DESC, os, browser, browser_major, family, network
+LIMIT 5 BY is_network
 SETTINGS use_query_cache = true, query_cache_tag = 'property_requester_stats'`
 
-func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
+func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
 	if !ts.IsAvailable() {
 		return nil, ErrMaintenance
 	}
@@ -1519,7 +1501,7 @@ func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, orgI
 	key := CacheKey{
 		Prefix:   propertyRequesterStatsCacheKeyPrefix,
 		IntValue: propertyID,
-		StrValue: fmt.Sprintf("%d/%s/%s", orgID, fromDate, untilDate),
+		StrValue: fmt.Sprintf("%d/%d/%s/%s", userID, orgID, fromDate, untilDate),
 	}
 	if ts.Cache != nil {
 		data, err := ts.Cache.Get(ctx, key)
@@ -1530,6 +1512,7 @@ func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, orgI
 	}
 
 	rows, err := ts.Clickhouse.QueryContext(ctx, propertyRequesterStatsQuery,
+		clickhouse.Named("user_id", uint32(userID)),
 		clickhouse.Named("org_id", uint32(orgID)),
 		clickhouse.Named("property_id", uint32(propertyID)),
 		clickhouse.Named("from", fromDate),
@@ -2073,14 +2056,14 @@ func (groups requesterGroups) add(key requesterKey, attempted, verified bool) {
 	}
 }
 
-func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
+func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, userID, orgID, propertyID int32, period common.TimePeriod) ([]common.RequesterStat, error) {
 	from, until, err := requesterStatsRange(period)
 	if err != nil {
 		slog.ErrorContext(ctx, "Invalid property requester stats period", "propertyID", propertyID, "period", period, common.ErrAttr(err))
 		return nil, err
 	}
-	inScope := func(org, property int32, expiresAt time.Time) bool {
-		return org == orgID && property == propertyID && !expiresAt.Before(from) && expiresAt.Before(until)
+	inScope := func(user, org, property int32, expiresAt time.Time) bool {
+		return user == userID && org == orgID && property == propertyID && !expiresAt.Before(from) && expiresAt.Before(until)
 	}
 	type puzzle struct {
 		id  uint64
@@ -2096,7 +2079,7 @@ func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, o
 	defer m.mu.RUnlock()
 	outcomes := make(map[puzzle]bool)
 	for _, v := range m.verifyLogs {
-		if inScope(v.OrgID, v.PropertyID, v.ExpiresAt) {
+		if inScope(v.UserID, v.OrgID, v.PropertyID, v.ExpiresAt) {
 			key := puzzleKey(v.PuzzleID, v.ExpiresAt)
 			outcomes[key] = outcomes[key] || v.Status == 0
 		}
@@ -2104,7 +2087,7 @@ func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, o
 	seen := make(map[puzzle]bool)
 	agents, networks := make(requesterGroups), make(requesterGroups)
 	for _, r := range m.accessLogs {
-		if r.PuzzleID == 0 || !inScope(r.OrgID, r.PropertyID, r.ExpiresAt) {
+		if r.PuzzleID == 0 || !inScope(r.UserID, r.OrgID, r.PropertyID, r.ExpiresAt) {
 			continue
 		}
 		key := puzzleKey(r.PuzzleID, r.ExpiresAt)

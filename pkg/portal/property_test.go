@@ -1435,11 +1435,14 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 		rows[2].Network != "192.0.0.0/16" || rows[2].Issued != 20 || rows[3].Network != "2001:db8::/32" {
 		t.Fatalf("unexpected daily requesters: %+v", rows)
 	}
+	if other, err := ts.RetrievePropertyRequesterStats(ctx, user.ID+1, org.ID, property.ID, common.TimePeriodToday); err != nil || len(other) != 0 {
+		t.Fatalf("unexpected requesters for another owner: %+v, %v", other, err)
+	}
 	for i := range 6 {
 		insert(7, org.ID, property.ID, i+1, 4, 0xa0000+i*256, 100, 50, 50)
 	}
-	// A puzzle with several verification attempts is still present while its day is published.
-	insert(2, org.ID, property.ID, 120, 4, 0xc00002, 1, 1, 1)
+	// Only published daily counts contribute, even if recent outcomes for the day still exist.
+	insert(2, org.ID, property.ID, 120, 4, 0xc00002, 7, 1, 1)
 	if _, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_outcomes_recent
 		SELECT toDate(?), toUInt32(?), toUInt64(42), argMaxState(toUInt32(?), toUInt8(1)),
 			argMaxState(toUInt32(?), toUInt8(1)), maxState(toUInt64(0)), maxState(toUInt8(4)), maxState(toUInt64(0xc00002)),
@@ -1449,8 +1452,8 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = fetch("7d", http.StatusOK)
-	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].Failed != 2 || rows[0].RequestShare != 2.0/624 ||
-		rows[1].RequestShare != 100.0/624 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].RequestShare != 100.0/624 {
+	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].Failed != 2 || rows[0].RequestShare != 2.0/630 ||
+		rows[1].RequestShare != 100.0/630 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].RequestShare != 100.0/630 {
 		t.Fatalf("unexpected weekly requesters: %+v", rows)
 	}
 	insert(3, org.ID, property.ID, 99, 4, 1, 1000, 0, 0)

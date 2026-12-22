@@ -52,9 +52,8 @@
         rows.append('div')
             .attr('aria-hidden', 'true')
             .attr('title', entry => formatCount.format(entry.count))
-            .attr('class', 'group rounded-pc bg-pc-pastel-80')
+            .attr('class', 'pc-share-bar')
             .append('span')
-            .attr('class', 'block h-2 rounded-pc bg-pc-pastel-300 group-hover:bg-pc-pastel-250')
             .style('width', entry => `${100 * share(entry)}%`);
     }
 
@@ -79,6 +78,10 @@
             console.error('Error fetching chart data:', error);
         }
         return null;
+    }
+
+    function verificationRate(verified, issued) {
+        return issued ? `${(verified / issued * 100).toFixed(2)}%` : 'N/A';
     }
 
     function chartComponent() {
@@ -387,14 +390,13 @@
 
                     const requestedSum = data.requested.reduce((sum, item) => sum + item.y, 0);
                     const verifiedSum = data.verified.reduce((sum, item) => sum + item.y, 0);
-                    const rate = requestedSum === 0 ? 0 : verifiedSum / requestedSum;
                     const formatter = new Intl.NumberFormat('en', {
                         notation: 'compact',
                         compactDisplay: 'short',
                     });
                     this.challengesRequested = formatter.format(requestedSum);
                     this.challengesVerified = formatter.format(verifiedSum);
-                    this.csrRate = requestedSum === 0 ? "N/A" : `${(rate * 100).toFixed(2)}%`;
+                    this.csrRate = verificationRate(verifiedSum, requestedSum);
                 } else {
                     drawNoData(this.$refs.chart, tickFunction[period], periodLength[period]);
                     this.renderBreakdownCharts();
@@ -417,10 +419,7 @@
             requestShare(row) {
                 return row.requestShare < 0.0001 ? '<' + percent(0.0001) : percent(row.requestShare);
             },
-            successRate(row) {
-                const total = row.verified + row.failed;
-                return total ? percent(row.verified / total) : 'N/A';
-            },
+            verificationRate,
             requesterName(row) {
                 const version = row.browserMajor ? ` ${row.browserMajor}` : '';
                 return row.network || `${row.browser || 'Unknown browser'}${version} on ${row.os || 'Unknown OS'}`;

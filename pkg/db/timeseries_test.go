@@ -23,6 +23,7 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	yesterday := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
 	for i := range 9 {
 		record := &common.AccessRecord{
+			UserID:       5,
 			OrgID:        10,
 			PropertyID:   20,
 			PuzzleID:     uint64(i + 1),
@@ -43,6 +44,7 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	}
 	for _, status := range []int8{1, 0, 0} {
 		if err := ts.WriteVerifyLogBatch(ctx, []*common.VerifyRecord{{
+			UserID:     5,
 			OrgID:      10,
 			PropertyID: 20,
 			PuzzleID:   8,
@@ -53,6 +55,7 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 		}
 	}
 	if err := ts.WriteVerifyLogBatch(ctx, []*common.VerifyRecord{{
+		UserID:     5,
 		OrgID:      10,
 		PropertyID: 20,
 		PuzzleID:   9,
@@ -61,7 +64,7 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := ts.RetrievePropertyRequesterStats(ctx, 10, 20, common.TimePeriodToday)
+	rows, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, common.TimePeriodToday)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +76,10 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.RequestShare != 8.0/9 || network.Verified != 1 || network.Failed != 0 {
 		t.Errorf("unexpected network: %+v", network)
 	}
-	if _, err := ts.RetrievePropertyRequesterStats(ctx, 10, 20, common.TimePeriodMonth); !errors.Is(err, ErrUnsupportedPeriod) {
+	if other, err := ts.RetrievePropertyRequesterStats(ctx, 6, 10, 20, common.TimePeriodToday); err != nil || len(other) != 0 {
+		t.Fatalf("unexpected requesters for another owner: %+v, %v", other, err)
+	}
+	if _, err := ts.RetrievePropertyRequesterStats(ctx, 5, 10, 20, common.TimePeriodMonth); !errors.Is(err, ErrUnsupportedPeriod) {
 		t.Errorf("expected unsupported period, got %v", err)
 	}
 }
@@ -102,7 +108,7 @@ func TestRequesterNetworkTies(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err := ts.RetrievePropertyRequesterStats(ctx, 1, 2, common.TimePeriodToday)
+	rows, err := ts.RetrievePropertyRequesterStats(ctx, 0, 1, 2, common.TimePeriodToday)
 	if err != nil {
 		t.Fatal(err)
 	}
