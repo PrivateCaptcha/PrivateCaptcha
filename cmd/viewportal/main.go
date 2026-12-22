@@ -278,15 +278,19 @@ func stubPropertyUserAgentStatsHandler(w http.ResponseWriter, r *http.Request) {
 		return entries
 	}
 	common.SendJSONResponse(r.Context(), w, &portal.PropertyUserAgentStatsResponse{
-		Browsers: breakdown([]string{"Chrome", "Safari", "Firefox", "Edge", "Opera", "Other"}, []uint64{45 - offset, 20 + offset, 12, 10, 5, 8}),
-		OSes:     breakdown([]string{"Windows", "iOS", "Android", "macOS", "Linux", "Other"}, []uint64{34 + offset, 29 - offset, 18, 11, 6, 2}),
-		Devices:  breakdown([]string{"Desktop", "Mobile", "Tablet", "Unknown"}, []uint64{53 - offset, 38 + offset, 7, 2}),
+		Browsers:      breakdown([]string{"Chrome", "Safari", "Firefox", "Edge", "Opera", "Other"}, []uint64{45 - offset, 20 + offset, 12, 10, 5, 8}),
+		OSes:          breakdown([]string{"Windows", "iOS", "Android", "macOS", "Linux", "Other"}, []uint64{34 + offset, 29 - offset, 18, 11, 6, 2}),
+		Devices:       breakdown([]string{"Desktop", "Mobile", "Tablet", "Unknown"}, []uint64{53 - offset, 38 + offset, 7, 2}),
+		UniqueClients: 32 + 15*offset,
 	})
 }
 
 func stubPropertyRequesterStatsHandler(w http.ResponseWriter, r *http.Request) {
-	rows := []common.RequesterStat{}
+	stats := portal.PropertyRequesterStatsResponse{Requesters: []common.RequesterStat{}}
 	if !previewWithoutData(r) {
+		_, shift := stubPropertyStatsPeriod(r.PathValue(common.ParamPeriod))
+		stats.UniqueNetworks = 126 + 200*uint64(shift)
+		stats.UniqueClients = 30 + 15*uint64(shift)
 		days := uint64(1)
 		switch r.PathValue(common.ParamPeriod) {
 		case portal.PeriodEndpointWeek:
@@ -296,7 +300,7 @@ func stubPropertyRequesterStatsHandler(w http.ResponseWriter, r *http.Request) {
 		case portal.PeriodEndpointYear:
 			days = 365
 		}
-		rows = []common.RequesterStat{
+		stats.Requesters = []common.RequesterStat{
 			{
 				Browser:      "Firefox",
 				BrowserMajor: 145,
@@ -315,7 +319,7 @@ func stubPropertyRequesterStatsHandler(w http.ResponseWriter, r *http.Request) {
 			},
 		}
 	}
-	common.SendJSONResponse(r.Context(), w, portal.PropertyRequesterStatsResponse{Requesters: rows})
+	common.SendJSONResponse(r.Context(), w, stats)
 }
 
 func stubOrgStatsHandler(w http.ResponseWriter, r *http.Request) {

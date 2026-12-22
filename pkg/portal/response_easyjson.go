@@ -102,6 +102,12 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal(in *jl
 				}
 				in.Delim(']')
 			}
+		case "uniqueClients":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.UniqueClients = uint64(in.Uint64())
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -163,6 +169,11 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal(out *j
 			}
 			out.RawByte(']')
 		}
+	}
+	{
+		const prefix string = ",\"uniqueClients\":"
+		out.RawString(prefix)
+		out.Uint64(uint64(in.UniqueClients))
 	}
 	out.RawByte('}')
 }
@@ -814,6 +825,18 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(in *j
 				}
 				in.Delim(']')
 			}
+		case "uniqueNetworks":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.UniqueNetworks = uint64(in.Uint64())
+			}
+		case "uniqueClients":
+			if in.IsNull() {
+				in.Skip()
+			} else {
+				out.UniqueClients = uint64(in.Uint64())
+			}
 		default:
 			in.SkipRecursive()
 		}
@@ -843,6 +866,16 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgPortal5(out *
 			}
 			out.RawByte(']')
 		}
+	}
+	{
+		const prefix string = ",\"uniqueNetworks\":"
+		out.RawString(prefix)
+		out.Uint64(uint64(in.UniqueNetworks))
+	}
+	{
+		const prefix string = ",\"uniqueClients\":"
+		out.RawString(prefix)
+		out.Uint64(uint64(in.UniqueClients))
 	}
 	out.RawByte('}')
 }

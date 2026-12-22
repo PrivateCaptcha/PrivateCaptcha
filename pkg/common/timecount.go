@@ -40,9 +40,10 @@ type UserAgentCount struct {
 }
 
 type PropertyUserAgentStats struct {
-	Browsers []UserAgentCount `json:"browsers"`
-	OSes     []UserAgentCount `json:"oses"`
-	Devices  []UserAgentCount `json:"devices"`
+	Browsers      []UserAgentCount `json:"browsers"`
+	OSes          []UserAgentCount `json:"oses"`
+	Devices       []UserAgentCount `json:"devices"`
+	UniqueClients uint64           `json:"uniqueClients"`
 }
 
 type RequesterStat struct {
@@ -54,6 +55,7 @@ type RequesterStat struct {
 	Verified     uint64  `json:"verified"`
 	Failed       uint64  `json:"failed"`
 	RequestShare float64 `json:"requestShare"`
+	GroupCount   uint64  `json:"-"`
 }
 
 type OrgPropertyTimePeriodStat struct {

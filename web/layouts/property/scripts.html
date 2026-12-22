@@ -61,6 +61,16 @@
     function propertyReports() {
         return {
             ...chartComponent(),
+            uniqueNetworks: undefined,
+            dailyClients: undefined,
+            breakdownClients: undefined,
+            get uniqueClients() {
+                return this.dailyClients === null ? this.breakdownClients : this.dailyClients;
+            },
+            requesterCount(value) {
+                if (value === undefined) return '...';
+                return value === null ? 'N/A' : value.toLocaleString();
+            },
             reportPeriods: { '24h': '24 Hours', '7d': '7 Days', '30d': '30 Days', '1y': '12 Months' },
             periodOpen: false,
             reportController: new AbortController(),
@@ -270,6 +280,7 @@
             csrRate: 0.0,
             async updateChart(period, signal) {
                 this.isLoading = true;
+                this.breakdownClients = undefined;
 
                 // Start the main request first. Its response determines whether to show breakdown results.
                 const requests = fetchPropertyStats(this.$refs.chart.dataset.statsUrl, period, signal);
@@ -296,6 +307,7 @@
                 this.isBreakdownLoading = false;
             },
             renderBreakdownCharts(breakdown = {}) {
+                this.breakdownClients = breakdown?.uniqueClients ?? null;
                 const errorMessage = breakdown ? null : 'Could not load breakdown';
                 renderUserAgentChart(this.$refs.browserChart, breakdown?.browsers, errorMessage);
                 renderUserAgentChart(this.$refs.osChart, breakdown?.oses, errorMessage);
@@ -332,8 +344,12 @@
             },
             async load(period, signal) {
                 this.isLoading = true;
+                this.uniqueNetworks = undefined;
+                this.dailyClients = undefined;
                 const data = await fetchPropertyStats(this.$root.dataset.statsUrl, period, signal);
                 if (signal.aborted) return;
+                this.uniqueNetworks = data?.uniqueNetworks ?? null;
+                this.dailyClients = data?.uniqueClients ?? null;
                 this.rows = data?.requesters || [];
                 this.error = !data;
                 this.isLoading = false;

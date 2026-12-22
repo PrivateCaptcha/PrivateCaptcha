@@ -92,6 +92,13 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 		t.Fatalf("expected the verified and failed puzzles to lead the top five versions, got %+v", rows)
 	}
 	network := rows[5]
+	if rows[0].GroupCount != 9 || network.GroupCount != 1 {
+		t.Errorf("got %d clients and %d networks, want 9 and 1", rows[0].GroupCount, network.GroupCount)
+	}
+	breakdown, err := ts.RetrievePropertyUserAgentStats(ctx, 10, 20, common.TimePeriodToday)
+	if err != nil || breakdown.UniqueClients != 9 {
+		t.Errorf("expected 9 clients across all versions, got %+v: %v", breakdown, err)
+	}
 	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.RequestShare != 8.0/9 || network.Verified != 1 || network.Failed != 0 {
 		t.Errorf("unexpected network: %+v", network)
 	}

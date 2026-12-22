@@ -901,8 +901,8 @@ func TestRenderHTML(t *testing.T) {
 				Property: stubProperty("Foo", "123"),
 				Org:      stubOrg("123"),
 			},
-			selector: `section[aria-labelledby="requester-heading"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
-			matches:  []string{"Browsers", "Operating systems", "Devices"},
+			selector: `section[aria-labelledby="requester-heading"] .pc-stat-card dt, section[aria-labelledby="requester-heading"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
+			matches:  []string{"Unique Networks", "Unique Clients", "Browsers", "Operating systems", "Devices"},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "1", common.TabEndpoint, common.ReportsEndpoint},

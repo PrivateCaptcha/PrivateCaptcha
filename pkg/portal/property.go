@@ -742,9 +742,10 @@ func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	response := PropertyUserAgentStatsResponse{
-		Browsers: stats.Browsers,
-		OSes:     stats.OSes,
-		Devices:  stats.Devices,
+		Browsers:      stats.Browsers,
+		OSes:          stats.OSes,
+		Devices:       stats.Devices,
+		UniqueClients: stats.UniqueClients,
 	}
 	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
 }
@@ -771,7 +772,15 @@ func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Reques
 		http.Error(w, http.StatusText(status), status)
 		return
 	}
-	common.SendJSONResponse(ctx, w, PropertyRequesterStatsResponse{Requesters: rows}, common.NoCacheHeaders)
+	response := PropertyRequesterStatsResponse{Requesters: rows}
+	for _, row := range rows {
+		if row.Network == "" {
+			response.UniqueClients = row.GroupCount
+		} else {
+			response.UniqueNetworks = row.GroupCount
+		}
+	}
+	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
 }
 
 func (s *Server) getOrgProperty(w http.ResponseWriter, r *http.Request) (*propertyDashboardRenderContext, *dbgen.Property, error) {

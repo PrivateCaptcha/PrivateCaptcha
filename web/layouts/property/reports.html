@@ -48,7 +48,23 @@
 
 <section class="pc-chart-card overflow-hidden mt-12 px-4 py-5 sm:px-6" aria-labelledby="requester-heading">
     <h2 id="requester-heading" class="text-base font-bold text-pc-grey-950">Requesters</h2>
-    <section class="relative mt-5" aria-label="Traffic breakdown" :aria-busy="isBreakdownLoading" x-ref="breakdown" x-cloak x-show="!isLoading"
+    <dl class="mt-5 grid grid-cols-1 gap-5 sm:grid-cols-2">
+        <div class="pc-stat-card">
+            <dt class="pc-stat-label">Unique Networks</dt>
+            <dd class="pc-stat-value" x-text="requesterCount(uniqueNetworks)"></dd>
+            <dd class="mt-1 text-sm text-pc-grey-600">Distinct network prefixes (IPv4 /16 and IPv6 /32)</dd>
+        </div>
+        <div class="pc-stat-card">
+            <dt class="pc-stat-label">Unique Clients</dt>
+            <dd class="pc-stat-value" x-text="requesterCount(uniqueClients)"></dd>
+            <dd class="mt-1 text-sm text-pc-grey-600">
+                Distinct combinations of operating system, browser, and major version
+                <span x-cloak x-show="dailyClients === null && breakdownClients != null">(Includes recent activity)</span>
+            </dd>
+        </div>
+    </dl>
+
+    <section class="relative mt-8" aria-label="Traffic breakdown" :aria-busy="isBreakdownLoading" x-ref="breakdown" x-cloak x-show="!isLoading"
         data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.UserAgentStatsEndpoint }}">
         <div class="grid grid-cols-1 gap-y-8 gap-x-16 lg:grid-cols-3" :class="{ invisible: isBreakdownLoading }">
             {{template "property-user-agent-chart" (dict "Title" "Browsers" "Ref" "browserChart")}}

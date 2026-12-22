@@ -1264,7 +1264,8 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 	insertDaily(now.AddDate(0, 0, -3), org.ID, property.ID+1, "Unrelated", "Linux", "Desktop", 1, 99)
 	insertDaily(now.AddDate(0, 0, -3), org.ID+1, property.ID, "Old org", "Linux", "Desktop", 1, 99)
 	insertDaily(now.AddDate(0, 0, -14), org.ID, property.ID, "Safari", "iOS", "Mobile", 1, 10)
-	insertDaily(now.AddDate(0, 0, -90), org.ID, property.ID, "Firefox", "Linux", "Desktop", 1, 20)
+	// The same client on a different day and device still counts once.
+	insertDaily(now.AddDate(0, 0, -90), org.ID, property.ID, "Firefox", "Linux", "Tablet", 1, 20)
 	// An in-progress finalization can leave data in both the daily and recent tables.
 	insertDaily(expiresAt, org.ID, property.ID, "Chrome", "Android", "Mobile", 2, 1)
 	if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
@@ -1287,15 +1288,16 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		period                  string
+		uniqueClients           uint64
 		browsers, oses, devices []bucket
 	}{
-		{"24h", []bucket{{"Chrome", 1}}, []bucket{{"Android", 1}}, []bucket{{"Mobile", 1}}},
-		{"7d", []bucket{{"Chrome", 10}, {"Firefox", 7}, {"Safari", 6}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+		{"24h", 1, []bucket{{"Chrome", 1}}, []bucket{{"Android", 1}}, []bucket{{"Mobile", 1}}},
+		{"7d", 10, []bucket{{"Chrome", 10}, {"Firefox", 7}, {"Safari", 6}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
 			[]bucket{{"Linux", 36}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Mobile", 2}}},
-		{"30d", []bucket{{"Safari", 16}, {"Chrome", 10}, {"Firefox", 7}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+		{"30d", 11, []bucket{{"Safari", 16}, {"Chrome", 10}, {"Firefox", 7}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
 			[]bucket{{"Linux", 36}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Mobile", 12}}},
-		{"1y", []bucket{{"Firefox", 27}, {"Safari", 16}, {"Chrome", 10}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
-			[]bucket{{"Linux", 56}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 56}, {"Mobile", 12}}},
+		{"1y", 11, []bucket{{"Firefox", 27}, {"Safari", 16}, {"Chrome", 10}, {"Edge", 5}, {"Opera", 4}, {"Other", 6}},
+			[]bucket{{"Linux", 56}, {"iOS", 10}, {"Android", 2}}, []bucket{{"Desktop", 36}, {"Tablet", 20}, {"Mobile", 12}}},
 	} {
 		fetch := func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/uastats/%s",
@@ -1308,6 +1310,7 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			}
 			var stats struct {
 				Browsers, OSes, Devices []bucket
+				UniqueClients           uint64
 				Requested, Verified     json.RawMessage
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
@@ -1315,6 +1318,9 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			}
 			if len(stats.Requested) != 0 || len(stats.Verified) != 0 {
 				t.Error("breakdown response must not include the main chart data")
+			}
+			if stats.UniqueClients != tc.uniqueClients {
+				t.Errorf("got %d unique clients, want %d", stats.UniqueClients, tc.uniqueClients)
 			}
 			if !slices.Equal(stats.Browsers, tc.browsers) || !slices.Equal(stats.OSes, tc.oses) || !slices.Equal(stats.Devices, tc.devices) {
 				t.Errorf("unexpected breakdown: %+v; want browsers %v, OSes %v, devices %v", stats, tc.browsers, tc.oses, tc.devices)
@@ -1324,6 +1330,9 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 		if tc.period == "1y" {
 			// Fresh database data must not replace the cached breakdown before its TTL.
 			insertDaily(now.AddDate(0, 0, -180), org.ID, property.ID, "New data", "Linux", "Desktop", 1, 100)
+			if err := ts.DropCache(ctx, "property_user_agent_stats"); err != nil {
+				t.Fatal(err)
+			}
 			t.Run("cached year", fetch)
 		}
 	}
@@ -1361,8 +1370,13 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			t.Fatalf("expected an empty main chart, got %+v", main)
 		}
 		get(common.UserAgentStatsEndpoint, &breakdown)
-		if len(breakdown.Browsers) != 0 || len(breakdown.OSes) != 0 || len(breakdown.Devices) != 0 {
+		if breakdown.UniqueClients != 0 || len(breakdown.Browsers) != 0 || len(breakdown.OSes) != 0 || len(breakdown.Devices) != 0 {
 			t.Fatalf("expected an empty breakdown after the empty main chart was cached, got %+v", breakdown)
+		}
+		var requesters PropertyRequesterStatsResponse
+		get(common.RequesterStatsEndpoint, &requesters)
+		if requesters.UniqueClients != 0 || requesters.UniqueNetworks != 0 || len(requesters.Requesters) != 0 {
+			t.Fatalf("expected no published requesters, got %+v", requesters)
 		}
 	})
 }
@@ -1390,7 +1404,7 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fetch := func(period string, status int) []common.RequesterStat {
+	fetch := func(period string, status int, clients, networks uint64) []common.RequesterStat {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/org/%s/property/%s/reqstats/%s",
 			server.IDHasher.Encrypt(int(org.ID)), server.IDHasher.Encrypt(int(property.ID)), period), nil)
@@ -1405,10 +1419,13 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 			if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.Requesters == nil {
 				t.Fatalf("invalid requester response: %s (%v)", w.Body, err)
 			}
+			if data.UniqueClients != clients || data.UniqueNetworks != networks {
+				t.Errorf("%s: got %d clients and %d networks, want %d and %d", period, data.UniqueClients, data.UniqueNetworks, clients, networks)
+			}
 		}
 		return data.Requesters
 	}
-	fetch("invalid", http.StatusBadRequest)
+	fetch("invalid", http.StatusBadRequest, 0, 0)
 
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	insert := func(days int, orgID, propID int32, version, family, prefix, issued, attempted, verified int) {
@@ -1431,7 +1448,7 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 	// Requests without a network still contribute to the denominator for both kinds of requester.
 	insert(1, org.ID, property.ID, 120, 0, 0, 1, 0, 0)
 	insert(1, org.ID, property.ID, 121, 6, 0x20010db8abcd, 2, 2, 0)
-	rows := fetch("24h", http.StatusOK)
+	rows := fetch("24h", http.StatusOK, 2, 2)
 	if len(rows) != 4 || rows[0].OS != "Linux" || rows[0].Browser != "Firefox" || rows[0].BrowserMajor != 120 ||
 		rows[0].Issued != 21 || rows[0].Verified != 5 || rows[1].Failed != 2 ||
 		rows[0].RequestShare != 21.0/23 || rows[2].RequestShare != 20.0/23 ||
@@ -1454,7 +1471,7 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 		today.AddDate(0, 0, -2).Format(time.DateOnly), property.ID, user.ID, org.ID); err != nil {
 		t.Fatal(err)
 	}
-	rows = fetch("7d", http.StatusOK)
+	rows = fetch("7d", http.StatusOK, 8, 8)
 	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].Failed != 2 || rows[0].RequestShare != 2.0/630 ||
 		rows[1].RequestShare != 100.0/630 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].RequestShare != 100.0/630 {
 		t.Fatalf("unexpected weekly requesters: %+v", rows)
@@ -1463,19 +1480,27 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 	if err := ts.DropCache(ctx, "property_requester_stats"); err != nil {
 		t.Fatal(err)
 	}
-	if cached := fetch("7d", http.StatusOK); !slices.Equal(cached, rows) {
+	if cached := fetch("7d", http.StatusOK, 8, 8); !slices.Equal(cached, rows) {
 		t.Fatalf("expected cached requesters, got %+v", cached)
 	}
-	insert(180, org.ID, property.ID, 98, 4, 0xcb0071, 2000, 1000, 500)
+	insert(180, org.ID, property.ID, 98, 4, 0xcb0071, 1900, 1000, 500)
+	insert(180, org.ID, property.ID, 97, 4, 0xcb0072, 100, 0, 0)
 	insert(180, org.ID, property.ID+1, 97, 4, 0xcb0071, 5000, 4000, 3000)
-	for period, total := range map[string]float64{"30d": 2630, "1y": 4630} {
-		rows := fetch(period, http.StatusOK)
+	for _, tc := range []struct {
+		period            string
+		total             float64
+		clients, networks uint64
+	}{
+		{"30d", 2630, 9, 9},
+		{"1y", 4630, 11, 10},
+	} {
+		rows := fetch(tc.period, http.StatusOK, tc.clients, tc.networks)
 		if len(rows) != 10 {
-			t.Fatalf("%s: expected both groups of five, got %+v", period, rows)
+			t.Fatalf("%s: expected both groups of five, got %+v", tc.period, rows)
 		}
 		for _, row := range rows {
-			if row.RequestShare != float64(row.Issued)/total {
-				t.Errorf("%s: incorrect share of %.0f requests: %+v", period, total, row)
+			if row.RequestShare != float64(row.Issued)/tc.total {
+				t.Errorf("%s: incorrect share of %.0f requests: %+v", tc.period, tc.total, row)
 			}
 		}
 	}
