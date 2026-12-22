@@ -11,6 +11,33 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/db"
 )
 
+type BackfillPropertyDomainsJob struct {
+	Store db.Implementor
+}
+
+var _ common.OnDemandJob = (*BackfillPropertyDomainsJob)(nil)
+
+func (j *BackfillPropertyDomainsJob) Name() string {
+	return "backfill_property_domains_job"
+}
+
+type BackfillPropertyDomainsParams struct {
+	BatchSize int32 `json:"batch_size"`
+	Limit     int32 `json:"limit"`
+}
+
+func (j *BackfillPropertyDomainsJob) NewParams() any {
+	return &BackfillPropertyDomainsParams{BatchSize: 1000}
+}
+
+func (j *BackfillPropertyDomainsJob) RunOnce(ctx context.Context, params any) error {
+	p, ok := params.(*BackfillPropertyDomainsParams)
+	if !ok || p == nil {
+		return db.ErrInvalidInput
+	}
+	return j.Store.Impl().BackfillPropertyDomains(ctx, p.BatchSize, p.Limit)
+}
+
 type CleanupDBCacheJob struct {
 	Store db.Implementor
 }

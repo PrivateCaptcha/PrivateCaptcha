@@ -15,6 +15,7 @@ import (
 	db_tests "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/tests"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/email"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/maintenance"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rs/xid"
 )
 
@@ -324,6 +325,125 @@ func TestUniqueJobLockPreventsExecution(t *testing.T) {
 
 	if innerJob2.wasExecuted() {
 		t.Error("Second inner job should NOT have been executed due to lock")
+	}
+}
+
+func TestBackfillPropertyDomainsJob(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := t.Context()
+	paid := db_tests.CreateNewSubscriptionParams(testPlan)
+	paid.Source = dbgen.SubscriptionSourceExternal
+	paid.Status = "active"
+	owner, org, err := db_tests.CreateNewAccountForTestEx(ctx, store, t.Name(), paid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const domain = "bu\u0308cher.backfill.example"
+	const ascii = "xn--bcher-kva.backfill.example"
+	// Simulate properties created before domain_ascii was populated.
+	q := dbgen.New(store.Pool)
+	seed := func(host string) *dbgen.Property {
+		t.Helper()
+		params := db_tests.CreateNewPropertyParams(owner.ID, host)
+		params.OrgID = db.Int(org.ID)
+		params.OrgOwnerID = org.UserID
+		p, err := q.CreateProperty(ctx, params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	plain := seed("plain-123.backfill.example")
+	punycode := seed("xn--bcher-kva.other.example")
+	legacy := seed(domain)
+	dotted := seed("dotted.example.")
+	property, err := store.Impl().RetrievePropertyBySitekey(ctx, db.UUIDToSiteKey(legacy.ExternalID))
+	if err != nil || !isOriginAllowed(ascii, property) {
+		t.Fatalf("legacy origin check failed: %v", err)
+	}
+	checkStored := func(original *dbgen.Property, want pgtype.Text) {
+		t.Helper()
+		p, err := q.GetPropertyByID(ctx, original.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Domain != original.Domain || p.DomainASCII != want {
+			t.Fatalf("stored domains = %q, %v; want %q, %v", p.Domain, p.DomainASCII, original.Domain, want)
+		}
+	}
+	checkStored(legacy, pgtype.Text{})
+	batch, err := q.GetPropertyDomainsToNormalize(ctx, &dbgen.GetPropertyDomainsToNormalizeParams{
+		AfterID:   plain.ID - 1,
+		BatchSize: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch.LastID != plain.ID || batch.BatchCount != 1 || len(batch.Ids) != 0 || len(batch.Domains) != 0 {
+		t.Fatalf("unexpected ASCII batch: %+v", batch)
+	}
+	checkStored(plain, db.Text(""))
+	checkStored(punycode, pgtype.Text{})
+	job := &maintenance.BackfillPropertyDomainsJob{Store: store}
+	for range 2 {
+		if err := job.RunOnce(ctx, &maintenance.BackfillPropertyDomainsParams{BatchSize: 1}); err != nil {
+			t.Fatal(err)
+		}
+		checkStored(punycode, db.Text(""))
+		checkStored(legacy, db.Text(ascii))
+		checkStored(dotted, db.Text("dotted.example"))
+	}
+
+	// The first batch is handled entirely by Postgres. Both batches count toward the limit.
+	first := seed("one.backfill.example")
+	second := seed("two.backfill.example")
+	third := seed("three." + domain)
+	fourth := seed("four.backfill.example")
+	pending := seed("five.backfill.example")
+	params := job.NewParams()
+	if err := json.Unmarshal([]byte(`{"batch_size":2,"limit":2}`), params); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.RunOnce(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	checkStored(first, db.Text(""))
+	checkStored(second, db.Text(""))
+	checkStored(third, db.Text("three."+ascii))
+	checkStored(fourth, db.Text(""))
+	checkStored(pending, pgtype.Text{})
+	if err := job.RunOnce(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	checkStored(pending, db.Text(""))
+
+	// A malformed legacy domain must not consume the first batch of every run.
+	invalid := seed("old.\u00ad.backfill.example")
+	next := seed("next." + domain)
+	oneBatch := &maintenance.BackfillPropertyDomainsParams{
+		BatchSize: 1,
+		Limit:     1,
+	}
+	for range 2 {
+		if err := job.RunOnce(ctx, oneBatch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkStored(next, db.Text("next."+ascii))
+	checkStored(invalid, db.Text(""))
+
+	user, trialOrg, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Trial", testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, host := range []string{plain.Domain, ascii, "b\u00fccher.other.example", "dotted.example"} {
+		if status := store.Impl().ValidatePropertyDomain(ctx, host, user.ID, trialOrg.ID, true); status != common.StatusPropertyDomainTakenError {
+			t.Errorf("expected backfilled property to protect %q, got %v", host, status)
+		}
 	}
 }
 

@@ -253,6 +253,20 @@ func GuessFirstName(username string, email string) string {
 }
 
 func ParseDomainName(input string) (string, error) {
+	domain, err := ParseDomainHost(input)
+	if err != nil {
+		return "", err
+	}
+	// Browser origins normally omit the DNS root dot.
+	domain = strings.TrimSuffix(domain, ".")
+	if domain == "" {
+		return "", ErrEmptyDomain
+	}
+	return domain, nil
+}
+
+// ParseDomainHost preserves the root dot so registration can validate labels after IDNA mapping.
+func ParseDomainHost(input string) (string, error) {
 	if len(input) == 0 {
 		return "", ErrEmptyDomain
 	}
@@ -280,18 +294,6 @@ func ParseDomainName(input string) (string, error) {
 	// that gate an "empty/any domain" capability on the parsed result (such as
 	// the FeatureEmptyDomains API gate) could be bypassed with raw inputs that
 	// merely look non-empty before parsing, e.g. "/" or "http://:8080".
-	if domain == "" {
-		return "", ErrEmptyDomain
-	}
-	// Strip a trailing root dot (DNS FQDN notation, e.g. "example.com." ->
-	// "example.com"). The dot is valid for resolution and therefore passes
-	// downstream validation (including DNS lookup), and it survives every
-	// other normalization layer (strings.ToLower, idna.Lookup.ToASCII), so the
-	// derived property.DomainASCII keeps it. That breaks isOriginAllowed,
-	// which compares against dot-less browser origins and would 403 every
-	// puzzle request. Mirrors the trailing-dot trim already applied to form
-	// URLs in pkg/api/form_url_verifier.go.
-	domain = strings.TrimSuffix(domain, ".")
 	if domain == "" {
 		return "", ErrEmptyDomain
 	}

@@ -205,7 +205,7 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 	}
 
 	renderCtx.Domain = strings.TrimSpace(r.FormValue(common.ParamDomain))
-	domain, err := common.ParseDomainName(renderCtx.Domain)
+	domain, err := common.ParseDomainHost(renderCtx.Domain)
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to parse domain name", "domain", renderCtx.Domain, common.ErrAttr(err))
 		renderCtx.DomainError = common.StatusPropertyDomainFormatError.String()
@@ -217,7 +217,6 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 		renderCtx.DomainError = domainStatus.String()
 		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
 	}
-	domain = strings.ToLower(domain)
 
 	renderCtx.URL = strings.TrimSpace(r.FormValue(common.ParamURL))
 	if len(renderCtx.URL) == 0 {
@@ -231,13 +230,19 @@ func (s *Server) postNewOrgForm(w http.ResponseWriter, r *http.Request) (*ViewMo
 		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
 	}
 
-	if limitError := s.validatePropertiesLimit(ctx, org, user); len(limitError) > 0 {
+	isTrialing, limitError := s.validatePropertiesLimit(ctx, org, user)
+	if len(limitError) > 0 {
 		renderCtx.ErrorMessage = limitError
 		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
 	}
 
 	if limitError := s.validateFormsLimit(ctx, org, user); len(limitError) > 0 {
 		renderCtx.ErrorMessage = limitError
+		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
+	}
+
+	if status := s.Store.Impl().ValidatePropertyDomain(ctx, domain, user.ID, org.ID, isTrialing); !status.Success() {
+		renderCtx.ErrorMessage = status.String()
 		return &ViewModel{Model: renderCtx, View: formWizardNewTemplate, IsNew: false}, nil
 	}
 

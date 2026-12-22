@@ -22,7 +22,6 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/puzzle"
 
 	"github.com/jpillora/backoff"
-	"golang.org/x/net/idna"
 )
 
 const (
@@ -266,7 +265,7 @@ func (s *Server) readCreatePropertiesRequest(ctx context.Context, r *http.Reques
 
 		domain := ""
 		if len(input.Domain) > 0 {
-			parsed, err := common.ParseDomainName(input.Domain)
+			parsed, err := common.ParseDomainHost(input.Domain)
 			if err != nil && !errors.Is(err, common.ErrEmptyDomain) {
 				ilog.WarnContext(ctx, "Failed to parse domain name", common.ErrAttr(err))
 				return nil, common.StatusPropertyDomainFormatError, nil
@@ -281,11 +280,17 @@ func (s *Server) readCreatePropertiesRequest(ctx context.Context, r *http.Reques
 					ilog.WarnContext(ctx, "Property domain name is IP")
 					return nil, common.StatusPropertyDomainIPAddrError, nil
 				}
-				if _, err := idna.Lookup.ToASCII(domain); err != nil {
-					ilog.WarnContext(ctx, "Failed to convert domain name to ASCII", common.ErrAttr(err))
+				ascii, ok := db.CanonicalPropertyDomain(ctx, domain)
+				if !ok {
 					return nil, common.StatusPropertyDomainNameInvalidError, nil
 				}
-				domain = strings.ToLower(domain)
+				if common.IsLocalhost(ascii) {
+					return nil, common.StatusPropertyDomainLocalhostError, nil
+				}
+				if common.IsIPAddress(ascii) {
+					return nil, common.StatusPropertyDomainIPAddrError, nil
+				}
+				domain = db.PropertyDomainForStorage(domain)
 			}
 			// err == ErrEmptyDomain: a non-empty raw input parsed to empty;
 			// leave domain == "" so the feature-flag gate below decides it.
@@ -470,6 +475,7 @@ func (s *Server) doCreateProperties(ctx context.Context, tlog *slog.Logger, user
 	limitCheckIndex := 1
 	canUseArgon2ID := s.canUseArgon2ID(ctx, &user.ID, &org.ID)
 	canUseEmptyDomains := s.FeatureFlags.Enabled(ctx, common.FeatureEmptyDomains, &user.ID, &org.ID)
+	isTrialing := s.Auth.PlanService.IsSubscriptionTrialing(subscr.Status)
 
 	for i, property := range params.Properties {
 		if i > 0 {
@@ -491,7 +497,7 @@ func (s *Server) doCreateProperties(ctx context.Context, tlog *slog.Logger, user
 			tlog.WarnContext(ctx, "Property domain is empty", "index", i)
 			status = common.StatusPropertyDomainEmptyError
 		} else {
-			status = s.doCreateProperty(ctx, tlog.With("index", i), property, user, org, canUseEmptyDomains)
+			status = s.doCreateProperty(ctx, tlog.With("index", i), property, user, org, canUseEmptyDomains, isTrialing)
 		}
 		results = append(results, &operationResult{Code: status})
 
@@ -511,13 +517,20 @@ func (s *Server) doCreateProperties(ctx context.Context, tlog *slog.Logger, user
 	return results, nil
 }
 
-func (s *Server) doCreateProperty(ctx context.Context, tlog *slog.Logger, property *apiCreatePropertyInput, user *dbgen.User, org *dbgen.Organization, canUseEmptyDomain bool) common.StatusCode {
+func (s *Server) doCreateProperty(
+	ctx context.Context,
+	tlog *slog.Logger,
+	property *apiCreatePropertyInput,
+	user *dbgen.User,
+	org *dbgen.Organization,
+	canUseEmptyDomain, isTrialing bool,
+) common.StatusCode {
 	// this should have been filtered out when we validated user request
 	// but we repeat this here because we save to DB _exact_ user request
 	domain := ""
 	if len(property.Domain) > 0 {
 		var err error
-		domain, err = common.ParseDomainName(property.Domain)
+		domain, err = common.ParseDomainHost(property.Domain)
 		if err != nil && !errors.Is(err, common.ErrEmptyDomain) {
 			tlog.WarnContext(ctx, "Failed to parse domain name", "domain", property.Domain, common.ErrAttr(err))
 			return common.StatusPropertyDomainFormatError
@@ -544,6 +557,9 @@ func (s *Server) doCreateProperty(ctx context.Context, tlog *slog.Logger, proper
 	}
 	if err := s.EdgeTokens.ValidateProperty(ctx, domain, edgeTTL); err != nil {
 		return common.StatusPropertyEdgeDomainError
+	}
+	if status := s.BusinessDB.Impl().ValidatePropertyDomain(ctx, domain, user.ID, org.ID, isTrialing); !status.Success() {
+		return status
 	}
 
 	_, auditEvent, err := s.BusinessDB.Impl().CreateNewProperty(ctx, &dbgen.CreatePropertyParams{

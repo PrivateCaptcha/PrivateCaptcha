@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
@@ -19,7 +20,7 @@ import (
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/session"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -34,6 +35,7 @@ const (
 	MaxOrgSearchPageSize     = 50
 	orgFormsCacheKeyStr      = "0"
 	maxPropertyNameLength    = 255
+	maxPropertyDomainLength  = 255
 	formPropertyNameSuffix   = " (form)"
 	MaxFormURLLength         = 1024
 	organizationStatsCacheID = "settings"
@@ -262,8 +264,9 @@ func (c *TxCache) Commit(ctx context.Context) {
 }
 
 type BusinessStoreImpl struct {
-	querier dbgen.Querier
-	cache   common.Cache[CacheKey, any]
+	querier        dbgen.Querier
+	cache          common.Cache[CacheKey, any]
+	serviceDomains []string
 }
 
 func storedSession(
@@ -1727,18 +1730,6 @@ func (impl *BusinessStoreImpl) retrieveOrganizationWithAccess(ctx context.Contex
 	return org, orgAndAccess.Level, nil
 }
 
-func normalizePropertyDomain(ctx context.Context, property *dbgen.Property) {
-	if property == nil || property.Domain == "" || property.DomainASCII != "" {
-		return
-	}
-	domain, err := idna.Lookup.ToASCII(property.Domain)
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to normalize property domain", "propID", property.ID, "domain", property.Domain, common.ErrAttr(err))
-		return
-	}
-	property.DomainASCII = domain
-}
-
 func (impl *BusinessStoreImpl) cacheProperty(ctx context.Context, property *dbgen.Property) {
 	if property == nil {
 		return
@@ -1906,7 +1897,6 @@ func (impl *BusinessStoreImpl) FindOrgProperty(ctx context.Context, name string,
 		return nil, err
 	}
 
-	normalizePropertyDomain(ctx, property)
 	return property, nil
 }
 
@@ -1962,8 +1952,53 @@ func (impl *BusinessStoreImpl) FindOrg(ctx context.Context, name string, user *d
 	return org, nil
 }
 
+// BackfillPropertyDomains processes at most limit batches. A zero limit runs until no rows remain.
+func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batchSize, limit int32) error {
+	if batchSize <= 0 || limit < 0 {
+		return ErrInvalidInput
+	}
+	if impl.querier == nil {
+		return ErrMaintenance
+	}
+
+	query := &dbgen.GetPropertyDomainsToNormalizeParams{BatchSize: batchSize}
+	var total, skipped int64
+	for batches := int32(0); limit == 0 || batches < limit; batches++ {
+		batch, err := impl.querier.GetPropertyDomainsToNormalize(ctx, query)
+		if err != nil {
+			return err
+		}
+		if batch.BatchCount == 0 {
+			slog.InfoContext(ctx, "Property domain backfill complete", "processed", total, "skipped", skipped)
+			return nil
+		}
+		for i, domain := range batch.Domains {
+			ascii := propertyDomainOverride(ctx, domain)
+			if !ascii.Valid {
+				// Keep the original domain and mark it checked so limited runs can advance.
+				ascii = Text("")
+				skipped++
+			}
+			batch.Domains[i] = ascii.String
+		}
+		if len(batch.Ids) > 0 {
+			if err := impl.querier.BackfillPropertyDomains(ctx, &dbgen.BackfillPropertyDomainsParams{
+				Ids:     batch.Ids,
+				Domains: batch.Domains,
+			}); err != nil {
+				return err
+			}
+		}
+		query.AfterID = batch.LastID
+		total += batch.BatchCount
+		slog.DebugContext(ctx, "Backfilled property domains", "lastID", batch.LastID, "processed", total)
+	}
+	slog.InfoContext(ctx, "Property domain backfill reached batch limit", "limit", limit, "processed", total, "skipped", skipped)
+	return nil
+}
+
 func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *dbgen.CreatePropertyParams, org *dbgen.Organization) (*dbgen.Property, *common.AuditLogEvent, error) {
-	if (params == nil) || (len(params.Name) == 0) {
+	if params == nil || params.Name == "" {
 		return nil, nil, ErrInvalidInput
 	}
 
@@ -1973,6 +2008,8 @@ func (impl *BusinessStoreImpl) CreateNewProperty(ctx context.Context, params *db
 
 	params.OrgID = Int(org.ID)
 	params.OrgOwnerID = org.UserID
+	params.Domain = PropertyDomainForStorage(params.Domain)
+	params.DomainASCII = propertyDomainOverride(ctx, params.Domain)
 
 	property, err := impl.querier.CreateProperty(ctx, params)
 	if err != nil {
@@ -2062,6 +2099,7 @@ func createPropertyFromUpdate(row *dbgen.UpdatePropertyRow) *dbgen.Property {
 		CreatorID:                 row.CreatorID,
 		OrgOwnerID:                row.OrgOwnerID,
 		Domain:                    row.Domain,
+		DomainASCII:               row.DomainASCII,
 		Level:                     row.Level,
 		Salt:                      row.Salt,
 		Growth:                    row.Growth,
@@ -2456,9 +2494,6 @@ func (impl *BusinessStoreImpl) queryOrgProperties(ctx context.Context, params *o
 	}
 	if err != nil {
 		return nil, err
-	}
-	for _, property := range properties {
-		normalizePropertyDomain(ctx, property)
 	}
 	return properties, nil
 }
@@ -3407,9 +3442,6 @@ func (impl *BusinessStoreImpl) RetrieveSoftDeletedProperties(ctx context.Context
 
 	slog.DebugContext(ctx, "Fetched soft-deleted properties", "count", len(properties), "before", before)
 
-	for _, property := range properties {
-		normalizePropertyDomain(ctx, &property.Property)
-	}
 	return properties, nil
 }
 
@@ -3669,9 +3701,6 @@ func (impl *BusinessStoreImpl) RetrieveProperties(ctx context.Context, limit int
 
 	slog.DebugContext(ctx, "Fetched properties", "count", len(properties))
 
-	for _, property := range properties {
-		normalizePropertyDomain(ctx, property)
-	}
 	return properties, nil
 }
 
@@ -4547,6 +4576,69 @@ func (impl *BusinessStoreImpl) ValidatePropertyName(ctx context.Context, name st
 		}
 	}
 
+	return common.StatusOK
+}
+
+// ConfigureServiceDomains is called at startup with the hosts of the API, portal and CDN.
+func (s *BusinessStore) ConfigureServiceDomains(ctx context.Context, hosts ...string) {
+	var roots []string
+	for _, host := range hosts {
+		if host == "" || common.IsIPAddress(host) {
+			continue
+		}
+		domain, _ := CanonicalPropertyDomain(ctx, host)
+		if root, err := publicsuffix.EffectiveTLDPlusOne(domain); err == nil {
+			domain = root
+		}
+		if domain != "" && !slices.Contains(roots, domain) {
+			roots = append(roots, domain)
+		}
+	}
+	s.defaultImpl.serviceDomains = roots
+}
+
+func (impl *BusinessStoreImpl) isServiceDomain(domain string) bool {
+	for _, root := range impl.serviceDomains {
+		if common.IsSubDomainOrDomain(domain, root) {
+			return true
+		}
+	}
+	return false
+}
+
+func (impl *BusinessStoreImpl) ValidatePropertyDomain(ctx context.Context, domain string, userID, orgID int32, isTrialing bool) common.StatusCode {
+	if domain == "" {
+		return common.StatusOK
+	}
+	if utf8.RuneCountInString(strings.TrimSuffix(domain, ".")) > maxPropertyDomainLength {
+		return common.StatusPropertyDomainNameInvalidError
+	}
+	hostname, ok := CanonicalPropertyDomain(ctx, domain)
+	if !ok {
+		return common.StatusPropertyDomainNameInvalidError
+	}
+	reserved := impl.isServiceDomain(hostname)
+	if !reserved && !isTrialing {
+		return common.StatusOK
+	}
+	if impl.querier == nil {
+		return common.StatusFailure
+	}
+	allowed, err := impl.querier.CheckPropertyDomainAllowed(ctx, &dbgen.CheckPropertyDomainAllowedParams{
+		Hostname:       hostname,
+		ParentDomains:  propertyParentDomains(hostname),
+		CreatorID:      userID,
+		OrgID:          orgID,
+		ReservedDomain: reserved,
+		PortalLoginID:  UUIDFromSiteKey(PortalLoginSitekey),
+	})
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to check property domain", "orgID", orgID, common.ErrAttr(err))
+		return common.StatusFailure
+	}
+	if !allowed {
+		return common.StatusPropertyDomainTakenError
+	}
 	return common.StatusOK
 }
 

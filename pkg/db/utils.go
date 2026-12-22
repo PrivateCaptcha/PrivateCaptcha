@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
@@ -16,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/maypok86/otter/v2"
+	"golang.org/x/net/idna"
+	"golang.org/x/net/publicsuffix"
 )
 
 const (
@@ -661,6 +664,63 @@ func containsInvalidNameChars(name string, allowedPunctuation string) (int, rune
 		}
 	}
 	return -1, 0
+}
+
+func CanonicalPropertyDomain(ctx context.Context, domain string) (string, bool) {
+	if domain == "" {
+		return "", true
+	}
+	ascii, err := idna.Lookup.ToASCII(domain)
+	ascii = strings.TrimSuffix(ascii, ".")
+	if err != nil {
+		slog.WarnContext(ctx, "Failed to normalize property domain", "domain", domain, common.ErrAttr(err))
+		return domain, false
+	}
+	if ascii == "" || strings.HasPrefix(ascii, ".") || strings.HasSuffix(ascii, ".") || strings.Contains(ascii, "..") {
+		return ascii, false
+	}
+	return ascii, true
+}
+
+// Lowercasing Unicode before IDNA can change the hostname (for example, U+0130).
+func PropertyDomainForStorage(domain string) string {
+	domain = strings.TrimSuffix(domain, ".")
+	if utf8.RuneCountInString(domain) == len(domain) {
+		return strings.ToLower(domain)
+	}
+	return domain
+}
+
+func propertyDomainOverride(ctx context.Context, domain string) pgtype.Text {
+	ascii, ok := CanonicalPropertyDomain(ctx, domain)
+	if !ok {
+		return pgtype.Text{}
+	}
+	if ascii == domain {
+		return Text("")
+	}
+	return Text(ascii)
+}
+
+// Keep origin checks working for properties awaiting the on-demand backfill.
+func normalizePropertyDomain(ctx context.Context, property *dbgen.Property) {
+	if property != nil && !property.DomainASCII.Valid {
+		property.DomainASCII = propertyDomainOverride(ctx, property.Domain)
+	}
+}
+
+// Stop at the registrable domain so a shared suffix cannot claim other tenants.
+func propertyParentDomains(domain string) []string {
+	root, err := publicsuffix.EffectiveTLDPlusOne(domain)
+	if err != nil {
+		return nil
+	}
+	var parents []string
+	for domain != root {
+		_, domain, _ = strings.Cut(domain, ".")
+		parents = append(parents, domain)
+	}
+	return parents
 }
 
 func NewDefaultPropertyParams(name, domain string, userID int32) *dbgen.CreatePropertyParams {

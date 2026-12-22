@@ -29,6 +29,7 @@ func TestStatusCodeString(t *testing.T) {
 		StatusPropertyDomainNameInvalidError,
 		StatusPropertyDomainResolveError,
 		StatusPropertyDomainFormatError,
+		StatusPropertyDomainTakenError,
 		StatusPropertyIDEmptyError,
 		StatusPropertyIDInvalidError,
 		StatusPropertyIDDuplicateError,

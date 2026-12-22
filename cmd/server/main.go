@@ -191,6 +191,7 @@ func run(ctx context.Context, cfg common.ConfigStore, stderr io.Writer, listener
 	noticeProvider := db.NewNoticeProvider(cfg.Get(common.WidgetNoticeKey))
 
 	apiURLConfig := config.AsURL(ctx, cfg.Get(common.APIBaseURLKey))
+	businessDB.ConfigureServiceDomains(ctx, apiURLConfig.Domain(), portalURLConfig.Domain(), cdnURLConfig.Domain())
 	edgeTokens := api.NewEdgeTokenSigner("https:"+apiURLConfig.URL(), cfg)
 	apiServer := &api.Server{
 		FeatureFlags:        featureFlags,
@@ -433,6 +434,7 @@ func run(ctx context.Context, cfg common.ConfigStore, stderr io.Writer, listener
 
 	jobs.Spawn(healthCheck)
 	// start maintenance jobs
+	jobs.AddOnDemand(&maintenance.BackfillPropertyDomainsJob{Store: businessDB})
 	jobs.Add(&maintenance.CleanupDBCacheJob{Store: businessDB})
 	jobs.Add(&maintenance.CleanupDeletedRecordsJob{Store: businessDB, Age: 365 * 24 * time.Hour})
 	jobs.AddLocked(24*time.Hour, &maintenance.GarbageCollectDataJob{

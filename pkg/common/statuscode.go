@@ -49,6 +49,7 @@ const (
 	StatusPropertyChallengeUnsupportedError StatusCode = 1215
 	StatusPropertyEdgeIntervalError         StatusCode = 1216
 	StatusPropertyEdgeDomainError           StatusCode = 1217
+	StatusPropertyDomainTakenError          StatusCode = 1218
 	// subscription errors
 	StatusSubscriptionPropertyLimitError StatusCode = 1300
 	// rules errors
@@ -138,6 +139,8 @@ func (sc StatusCode) String() string {
 		return "Failed to resolve domain name."
 	case StatusPropertyDomainFormatError:
 		return "Invalid format of domain name."
+	case StatusPropertyDomainTakenError:
+		return "This domain is unavailable. Please contact support."
 	case StatusPropertyIDEmptyError:
 		return "Property ID cannot be empty."
 	case StatusPropertyIDInvalidError:

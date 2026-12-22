@@ -153,7 +153,7 @@ func TestPostNewOrgForm(t *testing.T) {
 	formData := url.Values{}
 	formData.Set(common.ParamCSRFToken, server.XSRF.Token(fmt.Sprintf("%d", user.ID)))
 	formData.Set(common.ParamName, formName)
-	formData.Set(common.ParamDomain, "example.com")
+	formData.Set(common.ParamDomain, "new-form.example.com")
 	formData.Set(common.ParamURL, "https://hooks.example.com/submit")
 	formData.Set(common.ParamIgnoreError, "true")
 
@@ -213,8 +213,8 @@ func TestPostNewOrgForm(t *testing.T) {
 	if createdProperty == nil {
 		t.Fatal("expected backing property to exist")
 	}
-	if createdProperty.Domain != "example.com" {
-		t.Fatalf("expected backing property domain %q, got %q", "example.com", createdProperty.Domain)
+	if createdProperty.Domain != "new-form.example.com" {
+		t.Fatalf("expected backing property domain %q, got %q", "new-form.example.com", createdProperty.Domain)
 	}
 
 	formGUID := db.UUIDToString(createdForm.ExternalID)
@@ -246,7 +246,7 @@ func TestPostNewOrgFormNormalizesDomainCase(t *testing.T) {
 	formData := url.Values{}
 	formData.Set(common.ParamCSRFToken, server.XSRF.Token(fmt.Sprintf("%d", user.ID)))
 	formData.Set(common.ParamName, formName)
-	formData.Set(common.ParamDomain, "Example.com")
+	formData.Set(common.ParamDomain, "FormCase.Example.com")
 	formData.Set(common.ParamURL, "https://hooks.example.com/submit")
 	formData.Set(common.ParamIgnoreError, "true")
 
@@ -282,8 +282,8 @@ func TestPostNewOrgFormNormalizesDomainCase(t *testing.T) {
 	if createdProperty == nil {
 		t.Fatal("expected backing property to exist")
 	}
-	if createdProperty.Domain != "example.com" {
-		t.Errorf("expected normalized backing property domain %q, got %q (raw input was %q)", "example.com", createdProperty.Domain, "Example.com")
+	if createdProperty.Domain != "formcase.example.com" {
+		t.Errorf("expected normalized backing property domain %q, got %q", "formcase.example.com", createdProperty.Domain)
 	}
 }
 

@@ -152,7 +152,11 @@ func (s *BusinessStore) WithTx(ctx context.Context, fn func(*BusinessStoreImpl) 
 
 	db := dbgen.New(s.Pool)
 	tmpCache := NewTxCache(s.Cache)
-	impl := &BusinessStoreImpl{cache: tmpCache, querier: db.WithTx(tx)}
+	impl := &BusinessStoreImpl{
+		cache:          tmpCache,
+		querier:        db.WithTx(tx),
+		serviceDomains: s.defaultImpl.serviceDomains,
+	}
 	var auditEvents []*common.AuditLogEvent
 
 	auditEvents, err = fn(impl)
