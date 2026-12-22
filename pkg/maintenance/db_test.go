@@ -2,6 +2,7 @@ package maintenance
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 
@@ -14,6 +15,13 @@ func TestBackfillPropertyDomainsJobFailure(t *testing.T) {
 	job := &BackfillPropertyDomainsJob{Store: store}
 	if err := job.RunOnce(t.Context(), &BackfillPropertyDomainsParams{BatchSize: 0}); !errors.Is(err, db.ErrInvalidInput) {
 		t.Fatalf("expected invalid batch size error, got %v", err)
+	}
+	params := job.NewParams()
+	if err := json.Unmarshal([]byte(`{"limit":-1}`), params); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.RunOnce(t.Context(), params); !errors.Is(err, db.ErrInvalidInput) {
+		t.Fatalf("expected invalid limit error, got %v", err)
 	}
 	if err := job.RunOnce(t.Context(), job.NewParams()); !errors.Is(err, want) {
 		t.Fatalf("expected query error, got %v", err)

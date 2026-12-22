@@ -23,6 +23,7 @@ func (j *BackfillPropertyDomainsJob) Name() string {
 
 type BackfillPropertyDomainsParams struct {
 	BatchSize int32 `json:"batch_size"`
+	Limit     int32 `json:"limit"`
 }
 
 func (j *BackfillPropertyDomainsJob) NewParams() any {
@@ -34,7 +35,7 @@ func (j *BackfillPropertyDomainsJob) RunOnce(ctx context.Context, params any) er
 	if !ok || p == nil {
 		return db.ErrInvalidInput
 	}
-	return j.Store.Impl().BackfillPropertyDomains(ctx, p.BatchSize)
+	return j.Store.Impl().BackfillPropertyDomains(ctx, p.BatchSize, p.Limit)
 }
 
 type CleanupDBCacheJob struct {

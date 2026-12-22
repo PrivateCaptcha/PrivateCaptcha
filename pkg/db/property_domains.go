@@ -57,8 +57,9 @@ func normalizePropertyDomain(ctx context.Context, property *dbgen.Property) {
 	}
 }
 
-func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batchSize int32) error {
-	if batchSize <= 0 {
+// BackfillPropertyDomains processes at most limit batches. A zero limit runs until no rows remain.
+func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batchSize, limit int32) error {
+	if batchSize <= 0 || limit < 0 {
 		return ErrInvalidInput
 	}
 	if impl.querier == nil {
@@ -67,7 +68,7 @@ func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batc
 
 	query := &dbgen.GetPropertyDomainsToNormalizeParams{BatchSize: batchSize}
 	var total, skipped int64
-	for {
+	for i := int32(0); limit == 0 || i < limit; i++ {
 		batch, err := impl.querier.GetPropertyDomainsToNormalize(ctx, query)
 		if err != nil {
 			return err
@@ -98,6 +99,8 @@ func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batc
 		total += batch.BatchCount
 		slog.DebugContext(ctx, "Backfilled property domains", "lastID", batch.LastID, "processed", total)
 	}
+	slog.InfoContext(ctx, "Property domain backfill reached batch limit", "limit", limit, "processed", total, "skipped", skipped)
+	return nil
 }
 
 // ConfigureServiceDomains is called at startup with the hosts of the API, portal and CDN.

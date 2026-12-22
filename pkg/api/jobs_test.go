@@ -398,6 +398,29 @@ func TestBackfillPropertyDomainsJob(t *testing.T) {
 		checkStored(dotted, db.Text("dotted.example"))
 	}
 
+	// The first batch is handled entirely by Postgres. Both batches count toward the limit.
+	first := seed("one.backfill.example")
+	second := seed("two.backfill.example")
+	third := seed("three." + domain)
+	fourth := seed("four.backfill.example")
+	pending := seed("five.backfill.example")
+	params := job.NewParams()
+	if err := json.Unmarshal([]byte(`{"batch_size":2,"limit":2}`), params); err != nil {
+		t.Fatal(err)
+	}
+	if err := job.RunOnce(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	checkStored(first, db.Text(""))
+	checkStored(second, db.Text(""))
+	checkStored(third, db.Text("three."+ascii))
+	checkStored(fourth, db.Text(""))
+	checkStored(pending, pgtype.Text{})
+	if err := job.RunOnce(ctx, params); err != nil {
+		t.Fatal(err)
+	}
+	checkStored(pending, db.Text(""))
+
 	user, trialOrg, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Trial", testPlan)
 	if err != nil {
 		t.Fatal(err)
