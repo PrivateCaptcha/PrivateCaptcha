@@ -1963,7 +1963,7 @@ func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batc
 
 	query := &dbgen.GetPropertyDomainsToNormalizeParams{BatchSize: batchSize}
 	var total, skipped int64
-	for i := int32(0); limit == 0 || i < limit; i++ {
+	for batches := int32(0); limit == 0 || batches < limit; batches++ {
 		batch, err := impl.querier.GetPropertyDomainsToNormalize(ctx, query)
 		if err != nil {
 			return err
@@ -1972,21 +1972,20 @@ func (impl *BusinessStoreImpl) BackfillPropertyDomains(ctx context.Context, batc
 			slog.InfoContext(ctx, "Property domain backfill complete", "processed", total, "skipped", skipped)
 			return nil
 		}
-		updates := &dbgen.BackfillPropertyDomainsParams{
-			Ids:     batch.Ids[:0],
-			Domains: batch.Domains[:0],
-		}
 		for i, domain := range batch.Domains {
 			ascii := propertyDomainOverride(ctx, domain)
 			if !ascii.Valid {
+				// Keep the original domain and mark it checked so limited runs can advance.
+				ascii = Text("")
 				skipped++
-				continue
 			}
-			updates.Ids = append(updates.Ids, batch.Ids[i])
-			updates.Domains = append(updates.Domains, ascii.String)
+			batch.Domains[i] = ascii.String
 		}
-		if len(updates.Ids) > 0 {
-			if err := impl.querier.BackfillPropertyDomains(ctx, updates); err != nil {
+		if len(batch.Ids) > 0 {
+			if err := impl.querier.BackfillPropertyDomains(ctx, &dbgen.BackfillPropertyDomainsParams{
+				Ids:     batch.Ids,
+				Domains: batch.Domains,
+			}); err != nil {
 				return err
 			}
 		}

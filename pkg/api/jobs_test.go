@@ -421,6 +421,21 @@ func TestBackfillPropertyDomainsJob(t *testing.T) {
 	}
 	checkStored(pending, db.Text(""))
 
+	// A malformed legacy domain must not consume the first batch of every run.
+	invalid := seed("old.\u00ad.backfill.example")
+	next := seed("next." + domain)
+	oneBatch := &maintenance.BackfillPropertyDomainsParams{
+		BatchSize: 1,
+		Limit:     1,
+	}
+	for range 2 {
+		if err := job.RunOnce(ctx, oneBatch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkStored(next, db.Text("next."+ascii))
+	checkStored(invalid, db.Text(""))
+
 	user, trialOrg, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name()+"Trial", testPlan)
 	if err != nil {
 		t.Fatal(err)
