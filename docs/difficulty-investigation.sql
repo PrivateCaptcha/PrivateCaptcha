@@ -120,7 +120,7 @@ WITH
                least(16., 4 * log2(greatest(1., today_nets / 2))) AS daily,
                least(16., 4 * log2(greatest(1., history_nets / 6))) AS historical,
                least(4., 0.5 * log2(greatest(1., toFloat64(props), history_props / 3))) AS sites,
-               least(20., greatest(daily, historical) + days8 * daily / 16 + sites) AS score
+               least(8., greatest(daily, historical) + days8 * daily / 16 + sites) AS score
         FROM spread
     )
 SELECT scope, utc_or_fp, nullIf(n, 0) AS volume, measured(n, base + prop + usr + hist) AS difficulty,

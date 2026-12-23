@@ -27,7 +27,7 @@ On `request_logs_5m` or `request_logs_1h`, sum the four `avgMerge` results befor
 | `avg_difficulty_base` | Base after rules |
 | `avg_difficulty_property` | Property traffic and verification imbalance |
 | `avg_difficulty_user` | Live user pressure, including any amplification by property traffic |
-| `avg_difficulty_fingerprint` | Fingerprint history |
+| `avg_difficulty_fingerprint` | Network spread, recurrence and property spread combined (at most 8 levels) |
 
 These contributions sum to the logical difficulty per puzzle, including at the cap of 255. A zero base marks an unmeasured request. It counts toward volume but is excluded from all four averages. A bucket with no measurements returns `NaN`.
 

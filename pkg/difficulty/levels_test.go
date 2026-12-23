@@ -98,13 +98,13 @@ func TestFingerprintDifficulty(t *testing.T) {
 		{"ordinary mobility", common.FingerprintStats{DailyPrefixes: 2}, dbgen.DifficultyGrowthMedium, 100},
 		{"three networks", common.FingerprintStats{DailyPrefixes: 3}, dbgen.DifficultyGrowthMedium, 102},
 		{"twice the work", common.FingerprintStats{DailyPrefixes: 8}, dbgen.DifficultyGrowthMedium, 108},
-		{"one target attack", common.FingerprintStats{DailyPrefixes: 100}, dbgen.DifficultyGrowthMedium, 116},
+		{"one target attack", common.FingerprintStats{DailyPrefixes: 100}, dbgen.DifficultyGrowthMedium, 108},
 		{"no network", common.FingerprintStats{DailyProperties: 16}, dbgen.DifficultyGrowthMedium, 102},
 		{"historical properties", common.FingerprintStats{HistoricalProperties: 48}, dbgen.DifficultyGrowthMedium, 102},
 		{"historical spread", common.FingerprintStats{HistoricalPrefixes: 24}, dbgen.DifficultyGrowthMedium, 108},
 		{"overlap", overlapping, dbgen.DifficultyGrowthMedium, 108},
-		{"slow capped", large, dbgen.DifficultyGrowthSlow, 120},
-		{"fast capped", large, dbgen.DifficultyGrowthFast, 120},
+		{"slow capped", large, dbgen.DifficultyGrowthSlow, 108},
+		{"fast capped", large, dbgen.DifficultyGrowthFast, 108},
 		{"constant", large, dbgen.DifficultyGrowthConstant, 100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -122,10 +122,10 @@ func TestFingerprintDifficulty(t *testing.T) {
 		t.Errorf("combined live and fingerprint pressure = %+v, want 100 + 1 + 3", got)
 	}
 	user := &leakybucket.AddResult{CurrLevel: 8}
-	for _, base := range []int16{100, 240} {
+	for _, base := range []int16{100, 240, 248} {
 		property := NewStubProperty(1, true, 1, 1, base, dbgen.DifficultyGrowthMedium)
 		got := algorithm.Difficulty(&leakybucket.AddResult{}, user, property, traffic, large).Total()
-		if want := uint8(min(255, base+4+20)); got != want {
+		if want := uint8(min(255, base+4+8)); got != want {
 			t.Errorf("live pressure + history at %d = %d, want %d", base, got, want)
 		}
 	}
@@ -139,11 +139,12 @@ func TestFingerprintDifficultyPersistence(t *testing.T) {
 	}{
 		{"ordinary today", 2, 6, 0, 0},
 		{"historical baseline only", 0, 24, 3, 8},
-		{"same eight networks again", 8, 8, 1, 8.5},
-		{"second severe day", 32, 32, 1, 17},
-		{"historical baseline with milder recurrence", 8, 48, 3, 13.5},
-		{"three day bonus limit", 16, 16, 4, 14.25},
-		{"maximum without property spread", 32, 32, 3, 19},
+		{"four networks after a suspicious day", 4, 8, 1, 4.25},
+		{"same eight networks again", 8, 8, 1, 8},
+		{"second severe day", 32, 32, 1, 8},
+		{"historical baseline with milder recurrence", 4, 18, 3, 4*math.Log2(3) + 0.75},
+		{"three day bonus limit", 4, 8, 4, 4.75},
+		{"maximum without property spread", 32, 32, 3, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := FingerprintDifficulty(common.FingerprintStats{

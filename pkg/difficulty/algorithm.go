@@ -84,9 +84,7 @@ const (
 // the same cost on slow and fast settings. Constant difficulty ignores both signals.
 func FingerprintDifficulty(stats common.FingerprintStats) float64 {
 	const (
-		// Allow two networks "for free", for example home and mobile. Each doubling after that adds four levels:
-		// 4, 8, 16 and 32 networks add 4, 8, 12 and 16 levels. Eight levels double the work, so even an attack
-		// on a single property can cost 4x as much from network rotation alone.
+		// Allow two networks for free. Each doubling adds four levels before the combined cap.
 		networkCap   = 16.0
 		networkSlope = networkCap / fingerprintPrefixDoublings
 
@@ -96,9 +94,8 @@ func FingerprintDifficulty(stats common.FingerprintStats) float64 {
 		propertyCap   = 4.0
 		propertySlope = propertyCap / fingerprintPropertyDoublings
 
-		// Repeated rotation can add up to three levels. Together with property spread it can only
-		// raise the total from 16 to 20 levels. That limits the cost for shared profiles to 2^(20/8) ~ 5.66x.
-		totalCap = networkCap + propertyCap
+		// Unrelated browsers can share a JA4. Limit all fingerprint signals together to one doubling of work.
+		totalCap = 8.0
 	)
 
 	// Count each network or property once across the completed days and include quiet days in the divisor.
@@ -107,8 +104,8 @@ func FingerprintDifficulty(stats common.FingerprintStats) float64 {
 	daily := spreadLevels(float64(stats.DailyPrefixes), FingerprintPrefixAllowance, networkSlope, networkCap)
 	historical := spreadLevels(historicalPrefixes, FingerprintPrefixAllowance, networkSlope, networkCap)
 
-	// Reusing the same networks on multiple days does not increase the historical count. Each suspicious day
-	// adds one level at 32 networks today, half a level at eight and nothing at two.
+	// Reusing the same networks on multiple days does not increase the historical count.
+	// Each suspicious day adds a quarter level at four networks today and nothing at two.
 	persistence := float64(min(stats.SuspiciousDays, FingerprintHistoryDays)) * daily / networkCap
 
 	properties := max(float64(stats.DailyProperties), float64(stats.HistoricalProperties)/FingerprintHistoryDays)

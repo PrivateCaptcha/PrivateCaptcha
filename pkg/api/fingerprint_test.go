@@ -419,8 +419,8 @@ func TestFingerprintWarmup(t *testing.T) {
 		}
 		base := request(common.RandomFingerprint())
 		// Saturated today plus one preceding day above the eight-network threshold
-		if got := request(high); got != base+17 {
-			t.Errorf("%T first request = %d, want %d", store, got, base+17)
+		if got := request(high); got != base+8 {
+			t.Errorf("%T first request = %d, want %d", store, got, base+8)
 		}
 		if got := request(low); got != base+4 {
 			t.Errorf("%T low-rate request = %d, want %d", store, got, base+4)
@@ -432,7 +432,7 @@ func TestFingerprintWarmup(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if request(high) != base+17 || request(low) != base {
+		if request(high) != base+8 || request(low) != base {
 			t.Errorf("%T limited warmup did not retain only the highest-ranked profile", store)
 		}
 		asOf = now.AddDate(0, 0, 1)
@@ -440,7 +440,7 @@ func TestFingerprintWarmup(t *testing.T) {
 		if err := job.RunOnce(ctx, params); err != nil {
 			t.Fatal(err)
 		}
-		if request(high) != base+16 || request(low) != base {
+		if request(high) != base+8 || request(low) != base {
 			t.Errorf("%T did not replace daily counts with the historical baseline at midnight", store)
 		}
 	}

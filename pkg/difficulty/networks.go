@@ -24,6 +24,6 @@ func networkMask(hash uint64) networkBitmap {
 }
 
 func (b networkBitmap) count() uint32 {
-	// Both halves see the same traffic, so even the larger count is a lower bound. The score saturates at 32.
+	// Both halves see the same traffic, so even the larger count is a lower bound.
 	return uint32(max(bits.OnesCount32(uint32(b)), bits.OnesCount32(uint32(b>>32))))
 }

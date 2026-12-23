@@ -146,19 +146,19 @@ func TestFingerprintLocalWindowAcrossMidnight(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		check := func(want float64) {
+		check := func(want float64, days uint32) {
 			t.Helper()
 			stats := levels.fingerprintStats(id, time.Now())
-			if got := FingerprintDifficulty(stats); got != want {
-				t.Errorf("at %v: got %v levels from %+v, want %v", time.Now(), got, stats, want)
+			if got := FingerprintDifficulty(stats); got != want || stats.SuspiciousDays != days {
+				t.Errorf("at %v: got %v levels from %+v, want %v levels and %d suspicious days", time.Now(), got, stats, want, days)
 			}
 		}
 		refresh()
 		time.Sleep(35 * time.Minute)
-		check(8) // Previous snapshot remains active across midnight
+		check(8, 0) // Previous snapshot remains active across midnight
 		refresh()
-		check(8.5) // Yesterday is now a suspicious day while the local bitmap is live
+		check(8, 1) // Yesterday is now suspicious, but the live bitmap already reaches the cap.
 		time.Sleep(25 * time.Minute)
-		check(4 * math.Log2(4.0/3)) // Only the eight networks over three completed days remain.
+		check(4*math.Log2(4.0/3), 1) // Only the eight networks over three completed days remain.
 	})
 }
