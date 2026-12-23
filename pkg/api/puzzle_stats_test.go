@@ -1460,7 +1460,7 @@ func assertFingerprintCounts(t *testing.T, ctx context.Context, ts *db.TimeSerie
 	t.Helper()
 	var properties, prefixes uint64
 	err := ts.Clickhouse.QueryRowContext(ctx, `
-SELECT uniqMerge(property_uniq), uniqUpToMerge(96)(ip_uniq)
+SELECT uniqMerge(property_uniq), uniqUpToMerge(100)(ip_uniq_100)
 FROM privatecaptcha.puzzle_stats_fingerprint_issued_daily
 WHERE `+where, args...).Scan(&properties, &prefixes)
 	if err != nil {

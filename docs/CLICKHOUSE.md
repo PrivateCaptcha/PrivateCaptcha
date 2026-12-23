@@ -27,7 +27,7 @@ On `request_logs_5m` or `request_logs_1h`, sum the four `avgMerge` results befor
 | `avg_difficulty_base` | Base after rules |
 | `avg_difficulty_property` | Property traffic and verification imbalance |
 | `avg_difficulty_user` | Live user pressure, including any amplification by property traffic |
-| `avg_difficulty_fingerprint` | Network spread, recurrence and property spread combined (at most 8 levels) |
+| `avg_difficulty_fingerprint` | Growth in network spread above the fingerprint's baseline (at most 16 levels) |
 
 These contributions sum to the logical difficulty per puzzle, including at the cap of 255. A zero base marks an unmeasured request. It counts toward volume but is excluded from all four averages. A bucket with no measurements returns `NaN`.
 
@@ -74,7 +74,7 @@ The total is a recovery heuristic, not proof that every dimension is complete.
 
 Set `PC_FINGERPRINT_HEADER` to a trusted proxy's client profile header (e.g. JA4) and `PC_RATE_LIMIT_HEADER` to its client IP header. Changes to `PC_RATE_LIMIT_HEADER` require a restart.
 
-The [difficulty scorer](../pkg/difficulty/algorithm.go) uses distinct networks and properties per fingerprint for today and the previous three complete UTC days. For a shared profile such as JA4, the live user bucket also includes the client IP so different IPs do not accumulate each other's requests. ClickHouse receives the profile fingerprint and masked network prefix, not the live bucket key.
+The [difficulty scorer](../pkg/difficulty/algorithm.go) compares today's distinct network count with the median daily count over the previous three complete UTC days. It skips days without known networks. With two observed days it uses the larger count; with one it uses that count. The baseline is always at least two networks, including for new fingerprints. Each doubling above the baseline adds four levels, capped at 16 (4x work).
 
 ## Deletion Invariants
 

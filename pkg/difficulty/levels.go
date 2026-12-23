@@ -33,9 +33,9 @@ const (
 	// MaxFingerprintSnapshotSize bounds the profiles returned by a single warmup query.
 	MaxFingerprintSnapshotSize = 100_000
 
-	// Allow missed refreshes without penalizing a shared profile indefinitely for an old attack.
+	// Allow missed refreshes without keeping stale network counts indefinitely.
 	fingerprintTTL = 6 * time.Hour
-	// Eight networks double the work, well above the allowance for ordinary movement
+	// Count days with at least eight networks for snapshot ranking.
 	suspiciousPrefixes = 8
 )
 
@@ -178,11 +178,14 @@ func (l *Levels) fingerprintStats(id common.TFingerprint, now time.Time) common.
 		return stats
 	}
 	state := l.fingerprints.Load()
-	if snapshot := state.snapshot.Load(); snapshot != nil && now.Sub(snapshot.asOf) < fingerprintTTL {
-		stats = snapshot.stats[id]
+	snapshot := state.snapshot.Load()
+	// Missing history for the entire server must not make every shared profile look new.
+	if snapshot == nil || now.Sub(snapshot.asOf) >= fingerprintTTL {
+		return stats
 	}
+	stats = snapshot.stats[id]
 	// ClickHouse may already include some or all local observations. Taking the maximum avoids double counting.
-	// A bitmap can span UTC midnight, so yesterday's networks can briefly count toward both today and recurrence.
+	// A bitmap can span UTC midnight, so today's count can briefly include yesterday's networks.
 	if local, ok := state.networks.GetIfPresent(id); ok {
 		stats.DailyPrefixes = max(stats.DailyPrefixes, local.count())
 	}

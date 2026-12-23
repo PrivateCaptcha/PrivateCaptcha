@@ -1,12 +1,12 @@
 -- Replace 12345 with the property ID. Times are UTC. Daily and snapshot rows are context, not hourly attribution.
--- Requires migration 25. Base includes rules, property includes verification imbalance, user includes amplification.
+-- Requires migration 27. Base includes rules, property includes verification imbalance, user includes amplification.
 -- Difficulty is the sum of the four unrounded averages. Buckets without measurements show NULL.
 -- Hour: req/try is raw. dev applies +10 smoothing to hourly totals instead of each server's two live 5-minute buckets.
 -- Rules: only the last recorded positive ID per request. Both built-in detection rules use ID 0.
 -- Expires: property totals by expiration date. UA flags count Bot devices or an empty OS, not confirmed rule hits.
 -- FP now: top 10 fingerprints by share of the property's retained, unfinalized puzzles with a fingerprint.
 -- T/Y/3d = today / yesterday / distinct across the previous 3 days by UTC issuance, across all properties.
--- 97 networks means >96. Score estimates FingerprintDifficulty now, before cache limits or live network updates.
+-- 101 networks means >100. Score uses the upper median of nonempty days, before cache limits or live network updates.
 WITH
     12345 AS pid,
     now('UTC') AS t,
@@ -100,14 +100,16 @@ WITH
         FROM puzzles WHERE fp != 0
         GROUP BY fp ORDER BY hits DESC, fp LIMIT 10
     ),
-    -- As in RetrieveFingerprintStats: merge each day before testing the eight-network threshold.
+    -- As in RetrieveFingerprintStats: merge each day before computing the median.
     spread AS
     (
+        WITH finalizeAggregation(ip_uniq_100) AS network_count
         SELECT fingerprint AS fp,
-               uniqUpToMergeIf(96)(ip_uniq, issued_on = d) AS today_nets,
-               uniqUpToMergeIf(96)(ip_uniq, issued_on = d - 1) AS yesterday_nets,
-               uniqUpToMergeIf(96)(ip_uniq, issued_on < d) AS history_nets,
-               countIf(issued_on < d AND finalizeAggregation(ip_uniq) >= 8) AS days8,
+               maxIf(network_count, issued_on = d) AS today_nets,
+               maxIf(network_count, issued_on = d - 1) AS yesterday_nets,
+               uniqUpToMergeIf(100)(ip_uniq_100, issued_on < d) AS history_nets,
+               quantileExactHighIf(0.5)(network_count, issued_on < d AND network_count > 0) AS median_nets,
+               countIf(issued_on < d AND network_count >= 8) AS days8,
                uniqMergeIf(property_uniq, issued_on = d) AS props,
                uniqMergeIf(property_uniq, issued_on < d) AS history_props
         FROM privatecaptcha.puzzle_stats_fingerprint_issued_daily FINAL
@@ -117,10 +119,8 @@ WITH
     scores AS
     (
         SELECT *,
-               least(16., 4 * log2(greatest(1., today_nets / 2))) AS daily,
-               least(16., 4 * log2(greatest(1., history_nets / 6))) AS historical,
-               least(4., 0.5 * log2(greatest(1., toFloat64(props), history_props / 3))) AS sites,
-               least(8., greatest(daily, historical) + days8 * daily / 16 + sites) AS score
+               greatest(2, median_nets) AS baseline,
+               least(16., 4 * log2(greatest(1., today_nets / baseline))) AS score
         FROM spread
     )
 SELECT scope, utc_or_fp, nullIf(n, 0) AS volume, measured(n, base + prop + usr + hist) AS difficulty,
@@ -160,8 +160,8 @@ FROM
     FROM networks
     UNION ALL
     SELECT 5, 'fp now', hex(fp), hits, NULL, NULL, NULL, NULL,
-           format('{}% localN={} globalN(T/Y/3d)={}/{}/{} sites(T/3d)={}/{} days8={} score~{}',
-                  round(100 * hits / sample, 1), local_nets, today_nets, yesterday_nets, history_nets,
+           format('{}% localN={} globalN(T/Y/3d)={}/{}/{} medianN={} sites(T/3d)={}/{} days8={} score~{}',
+                  round(100 * hits / sample, 1), local_nets, today_nets, yesterday_nets, history_nets, median_nets,
                   props, history_props, days8, if(props + history_props = 0, 'n/a', toString(round(score, 2))))
     FROM profiles LEFT JOIN scores USING (fp)
 )

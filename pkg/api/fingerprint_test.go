@@ -150,6 +150,9 @@ func TestFingerprintNetworkObservation(t *testing.T) {
 			}
 			algorithm := &rateCapturingAlgorithm{}
 			levels := difficulty.NewLevelsEx(db.NewMemoryTimeSeries(), algorithm, 1, time.Minute)
+			if _, err := levels.UpdateFingerprints(ctx, time.Now(), 1); err != nil {
+				t.Fatal(err)
+			}
 			for i, ip := range []string{"192.0.2.1", "192.0.2.1", "192.0.2.55", "198.51.100.1"} {
 				reqCtx := context.WithValue(ctx, common.RateLimitKeyContextKey, netip.MustParseAddr(ip))
 				req := httptest.NewRequestWithContext(reqCtx, http.MethodGet, "/puzzle", nil)
@@ -285,17 +288,28 @@ func TestFingerprintStats(t *testing.T) {
 	add(neutral, 0, 8900, 4, 2)
 	add(expired, 5, 8900, 4, 1)
 
-	// Each day exceeds the daily cap, but their union is one short of the historical cap.
+	// Each historical day exceeds the old limit of 96. Their union has exactly 100 networks.
 	overlap := common.RandomFingerprint()
-	for i := range uint64(48) {
+	for i := range uint64(99) {
 		add(overlap, 2, 8900, 4, i)
-		add(overlap, 3, 8900, 4, i+47)
+		add(overlap, 3, 8900, 4, i+1)
+		add(overlap, 0, 8900, 4, i)
 	}
+	add(overlap, 0, 8900, 6, 0)
+
+	// A day without known networks must not turn the upper median of 3 and 6 into 3.
+	sparse := common.RandomFingerprint()
+	for i := range uint64(6) {
+		add(sparse, 1, 8900, 4, i)
+		add(sparse, 3, 8900, 4, i%3)
+	}
+	add(sparse, 2, 8900, 0, 0)
 
 	want := map[uint64]common.FingerprintStats{
 		fp: {
 			DailyPrefixes:        9,
 			HistoricalPrefixes:   9,
+			MedianDailyPrefixes:  9,
 			DailyProperties:      2,
 			HistoricalProperties: 3,
 			SuspiciousDays:       2,
@@ -303,14 +317,23 @@ func TestFingerprintStats(t *testing.T) {
 		sites: {DailyProperties: 2},
 		recurring: {
 			HistoricalPrefixes:   8,
+			MedianDailyPrefixes:  8,
 			HistoricalProperties: 1,
 			SuspiciousDays:       1,
 		},
 		historical: {HistoricalProperties: 8},
 		overlap: {
-			HistoricalPrefixes:   95,
+			DailyPrefixes:        100,
+			HistoricalPrefixes:   100,
+			MedianDailyPrefixes:  99,
+			DailyProperties:      1,
 			HistoricalProperties: 1,
 			SuspiciousDays:       2,
+		},
+		sparse: {
+			HistoricalPrefixes:   6,
+			MedianDailyPrefixes:  6,
+			HistoricalProperties: 1,
 		},
 	}
 	for _, store := range fingerprintStores() {
@@ -353,6 +376,53 @@ func TestFingerprintStats(t *testing.T) {
 	}
 }
 
+func TestFingerprintStatsAfterNetworkReset(t *testing.T) {
+	ts, ok := timeSeries.(*db.TimeSeriesDB)
+	if !ok {
+		t.Skip("requires ClickHouse")
+	}
+	ctx := t.Context()
+	today := time.Now().UTC().Truncate(24*time.Hour).AddDate(0, 0, -1)
+	fp := common.RandomFingerprint()
+	args := []any{
+		clickhouse.Named("day", today.Format(time.DateOnly)),
+		clickhouse.Named("id", fp),
+	}
+	// Parts written before migration 27 have property counts but no network state in the new column.
+	if _, err := ts.Clickhouse.ExecContext(ctx, `
+INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily (issued_on, fingerprint, property_uniq)
+SELECT {day:Date} - number AS issued_on, {id:UInt64}, uniqState(toInt32(8901))
+FROM numbers(2) GROUP BY issued_on`, args...); err != nil {
+		t.Fatal(err)
+	}
+	if err := ts.WriteAccessLogBatch(ctx, []*common.AccessRecord{{
+		Fingerprint: fp,
+		PropertyID:  8900,
+		Timestamp:   today,
+		PuzzleID:    1,
+		ExpiresAt:   today.Add(24 * time.Hour),
+		IPFamily:    4,
+		IPPrefix:    96,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ts.RetrieveFingerprintStats(ctx, today, common.FingerprintQueryParams{
+		Limit:              100_000,
+		SuspiciousPrefixes: 8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := common.FingerprintStats{
+		DailyPrefixes:        1,
+		DailyProperties:      2,
+		HistoricalProperties: 1,
+	}
+	if got[fp] != want {
+		t.Fatalf("stats after network reset = %+v, want %+v", got[fp], want)
+	}
+}
+
 func TestFingerprintWarmup(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -375,10 +445,12 @@ func TestFingerprintWarmup(t *testing.T) {
 		}
 	}
 	yesterday := now.AddDate(0, 0, -1)
-	add(high, now, 300)
-	add(high, yesterday, 300)
-	add(low, now, 4)
-	add(low, yesterday, 4)
+	add(high, now, 100)
+	add(high, yesterday, 25)
+	add(high, now.AddDate(0, 0, -2), 50)
+	add(high, now.AddDate(0, 0, -3), 4)
+	add(low, now, 8)
+	add(low, yesterday, 2)
 	add(historical, yesterday, 300)
 	for _, store := range fingerprintStores() {
 		if err := store.WriteAccessLogBatch(ctx, records); err != nil {
@@ -389,13 +461,13 @@ func TestFingerprintWarmup(t *testing.T) {
 			SuspiciousPrefixes: 8,
 		}
 		top, err := store.RetrieveFingerprintStats(ctx, now, query)
-		if err != nil || len(top) != 1 || top[high].DailyPrefixes != 32 || top[high].HistoricalPrefixes != 96 {
+		if err != nil || len(top) != 1 || top[high].DailyPrefixes != 100 || top[high].HistoricalPrefixes != 50 || top[high].MedianDailyPrefixes != 25 {
 			t.Fatalf("%T top profile = %+v, %v", store, top, err)
 		}
-		// Yesterday's saturated profile loses the tie to high but outranks four networks today.
+		// Yesterday's saturated profile outranks eight networks today.
 		query.Limit = 2
 		top, err = store.RetrieveFingerprintStats(ctx, now, query)
-		if err != nil || len(top) != 2 || top[historical].HistoricalPrefixes != 96 || top[high].DailyPrefixes != 32 {
+		if err != nil || len(top) != 2 || top[historical].HistoricalPrefixes != 101 || top[high].DailyPrefixes != 100 {
 			t.Fatalf("%T top two profiles = %+v, %v", store, top, err)
 		}
 		levels := difficulty.NewLevels(store, 1, time.Minute)
@@ -418,12 +490,12 @@ func TestFingerprintWarmup(t *testing.T) {
 			return levels.Difficulty(ctx, id, prop, asOf, traffic)
 		}
 		base := request(common.RandomFingerprint())
-		// Saturated today plus one preceding day above the eight-network threshold
+		// Today's 100 networks quadruple the median of 25, 50 and 4.
 		if got := request(high); got != base+8 {
 			t.Errorf("%T first request = %d, want %d", store, got, base+8)
 		}
-		if got := request(low); got != base+4 {
-			t.Errorf("%T low-rate request = %d, want %d", store, got, base+4)
+		if got := request(low); got != base+8 {
+			t.Errorf("%T low-rate request = %d, want %d", store, got, base+8)
 		}
 		asOf = now.Add(job.Interval())
 		if err := job.RunOnce(ctx, &maintenance.FingerprintWarmupParams{
@@ -440,7 +512,7 @@ func TestFingerprintWarmup(t *testing.T) {
 		if err := job.RunOnce(ctx, params); err != nil {
 			t.Fatal(err)
 		}
-		if request(high) != base+8 || request(low) != base {
+		if request(high) != base || request(low) != base {
 			t.Errorf("%T did not replace daily counts with the historical baseline at midnight", store)
 		}
 	}
@@ -459,8 +531,8 @@ func TestFingerprintSnapshotHighCardinality(t *testing.T) {
 	for batch := range 4 * difficulty.FingerprintHistoryDays {
 		day := 1 + batch%difficulty.FingerprintHistoryDays
 		if _, err := ts.Clickhouse.ExecContext(ctx, `
-INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
-SELECT {day:Date}, {fingerprint_offset:UInt64} + id, uniqState(toInt32(1 + number % 2)), uniqUpToState(96)(toUInt8(4), id)
+INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily (issued_on, fingerprint, property_uniq, ip_uniq_100)
+SELECT {day:Date}, {fingerprint_offset:UInt64} + id, uniqState(toInt32(1 + number % 2)), uniqUpToState(100)(toUInt8(4), id)
 FROM (SELECT intDiv(number, 2) AS id, number FROM numbers(175000))
 GROUP BY id SETTINGS max_threads = 2`,
 			clickhouse.Named("day", asOf.AddDate(0, 0, -day).Format(time.DateOnly)),
@@ -469,8 +541,8 @@ GROUP BY id SETTINGS max_threads = 2`,
 		}
 	}
 	if _, err := ts.Clickhouse.ExecContext(ctx, `
-INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
-SELECT {day:Date}, id, uniqState(toInt32(1)), uniqUpToState(96)(toUInt8(4), number)
+INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily (issued_on, fingerprint, property_uniq, ip_uniq_100)
+SELECT {day:Date}, id, uniqState(toInt32(1)), uniqUpToState(100)(toUInt8(4), number)
 FROM (SELECT 1 + intDiv(number, 8) AS id, number FROM numbers(40000))
 GROUP BY id`, clickhouse.Named("day", asOf.Format(time.DateOnly))); err != nil {
 		t.Fatal(err)
@@ -508,8 +580,8 @@ func TestFingerprintSnapshotHighSpread(t *testing.T) {
 	// Split equal traffic between 1,024 profiles with 1,024 networks each and 16 with 65,536 each per day.
 	for day := 0; day <= difficulty.FingerprintHistoryDays; day++ {
 		if _, err := ts.Clickhouse.ExecContext(ctx, `
-INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily
-SELECT {day:Date}, id, uniqState(toInt32(1)), uniqUpToState(96)(toUInt8(4), number)
+INSERT INTO privatecaptcha.puzzle_stats_fingerprint_issued_daily (issued_on, fingerprint, property_uniq, ip_uniq_100)
+SELECT {day:Date}, id, uniqState(toInt32(1)), uniqUpToState(100)(toUInt8(4), number)
 FROM (SELECT if(number < 1048576, 1 + number % 1024, 1025 + number % 16) AS id, number FROM numbers(2097152))
 GROUP BY id SETTINGS max_threads = 2`, clickhouse.Named("day", asOf.AddDate(0, 0, -day).Format(time.DateOnly))); err != nil {
 			t.Fatal(err)
@@ -523,8 +595,9 @@ GROUP BY id SETTINGS max_threads = 2`, clickhouse.Named("day", asOf.AddDate(0, 0
 		t.Fatal(err)
 	}
 	want := common.FingerprintStats{
-		DailyPrefixes:        32,
-		HistoricalPrefixes:   96,
+		DailyPrefixes:        101,
+		HistoricalPrefixes:   101,
+		MedianDailyPrefixes:  101,
 		DailyProperties:      1,
 		HistoricalProperties: 1,
 		SuspiciousDays:       3,

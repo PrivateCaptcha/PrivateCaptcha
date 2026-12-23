@@ -3,7 +3,6 @@ package difficulty
 import (
 	"context"
 	"errors"
-	"math"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -62,6 +61,24 @@ func TestFingerprintSnapshot(t *testing.T) {
 	}
 	if got := levels.fingerprintStats(id, now.Add(2*time.Hour)); got.DailyPrefixes != 1 {
 		t.Fatalf("empty snapshot should leave only local observations: %+v", got)
+	}
+}
+
+func TestFingerprintSnapshotAvailability(t *testing.T) {
+	const id = 42
+	now := time.Now()
+	levels := NewLevels(nil, 1, time.Minute)
+	state := levels.fingerprints.Load()
+	state.networks.Set(id, networkBitmap(0xff)) // Eight local networks in one half.
+	if got := FingerprintDifficulty(levels.fingerprintStats(id, now)); got != 0 {
+		t.Fatalf("unavailable snapshot added %v levels", got)
+	}
+	state.snapshot.Store(&fingerprintSnapshot{asOf: now})
+	if got := FingerprintDifficulty(levels.fingerprintStats(id, now)); got != 8 {
+		t.Fatalf("new profile added %v levels, want 8", got)
+	}
+	if got := FingerprintDifficulty(levels.fingerprintStats(id, now.Add(fingerprintTTL))); got != 0 {
+		t.Fatalf("expired snapshot added %v levels", got)
 	}
 }
 
@@ -125,8 +142,9 @@ func TestFingerprintLocalWindowAcrossMidnight(t *testing.T) {
 					return map[uint64]common.FingerprintStats{id: {DailyPrefixes: 8}}, nil
 				}
 				return map[uint64]common.FingerprintStats{id: {
-					HistoricalPrefixes: 8,
-					SuspiciousDays:     1,
+					HistoricalPrefixes:  8,
+					MedianDailyPrefixes: 8,
+					SuspiciousDays:      1,
 				}}, nil
 			},
 		}
@@ -146,19 +164,19 @@ func TestFingerprintLocalWindowAcrossMidnight(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		check := func(want float64, days uint32) {
+		check := func(want float64, today, days uint32) {
 			t.Helper()
 			stats := levels.fingerprintStats(id, time.Now())
-			if got := FingerprintDifficulty(stats); got != want || stats.SuspiciousDays != days {
-				t.Errorf("at %v: got %v levels from %+v, want %v levels and %d suspicious days", time.Now(), got, stats, want, days)
+			if got := FingerprintDifficulty(stats); got != want || stats.DailyPrefixes != today || stats.SuspiciousDays != days {
+				t.Errorf("at %v: got %v levels from %+v, want %v levels, %d networks today and %d suspicious days", time.Now(), got, stats, want, today, days)
 			}
 		}
 		refresh()
 		time.Sleep(35 * time.Minute)
-		check(8, 0) // Previous snapshot remains active across midnight
+		check(8, 8, 0) // Previous snapshot remains active across midnight
 		refresh()
-		check(8, 1) // Yesterday is now suspicious, but the live bitmap already reaches the cap.
+		check(0, 8, 1) // Yesterday's baseline covers the still-live bitmap.
 		time.Sleep(25 * time.Minute)
-		check(4*math.Log2(4.0/3), 1) // Only the eight networks over three completed days remain.
+		check(0, 0, 1)
 	})
 }

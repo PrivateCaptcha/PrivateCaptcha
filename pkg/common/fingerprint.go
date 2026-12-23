@@ -13,6 +13,7 @@ func RandomFingerprint() TFingerprint {
 type FingerprintStats struct {
 	DailyPrefixes        uint32
 	HistoricalPrefixes   uint32
+	MedianDailyPrefixes  uint32 // Upper median of completed days with known networks.
 	DailyProperties      uint32
 	HistoricalProperties uint32
 	SuspiciousDays       uint32

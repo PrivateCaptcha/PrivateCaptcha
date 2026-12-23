@@ -1140,6 +1140,7 @@ type fingerprintProfile struct {
 
 func (p fingerprintProfile) qualifies() bool {
 	return p.DailyPrefixes > difficulty.FingerprintPrefixAllowance ||
+		p.MedianDailyPrefixes > difficulty.FingerprintPrefixAllowance ||
 		p.HistoricalPrefixes > difficulty.FingerprintPrefixAllowance*difficulty.FingerprintHistoryDays ||
 		p.DailyProperties > difficulty.FingerprintPropertyAllowance ||
 		p.HistoricalProperties > difficulty.FingerprintPropertyAllowance*difficulty.FingerprintHistoryDays ||
@@ -1207,7 +1208,7 @@ func memoryFingerprintStats(records []*common.AccessRecord, historyStart, today 
 		if !r.Timestamp.Before(today) {
 			addCappedDistinct(dailyProperties, r.PropertyID, difficulty.FingerprintDailyPropertyCap)
 			if knownIP {
-				addCappedDistinct(dailyPrefixes, prefix, difficulty.FingerprintDailyPrefixCap)
+				addCappedDistinct(dailyPrefixes, prefix, fingerprintPrefixOverflow)
 			}
 			continue
 		}
@@ -1216,14 +1217,14 @@ func memoryFingerprintStats(records []*common.AccessRecord, historyStart, today 
 		if !knownIP {
 			continue
 		}
-		addCappedDistinct(historicalPrefixes, prefix, historicalPrefixCap)
+		addCappedDistinct(historicalPrefixes, prefix, fingerprintPrefixOverflow)
 
-		// Recurrence still matters after the historical union has saturated.
+		// Keep daily counts for the median and recurrence even after the historical union has saturated.
 		day := int(r.Timestamp.Sub(historyStart) / (24 * time.Hour))
 		if prefixesByDay[day] == nil {
 			prefixesByDay[day] = make(map[network]struct{})
 		}
-		addCappedDistinct(prefixesByDay[day], prefix, int(suspiciousPrefixes))
+		addCappedDistinct(prefixesByDay[day], prefix, fingerprintPrefixOverflow)
 	}
 	stats := common.FingerprintStats{
 		DailyPrefixes:        uint32(len(dailyPrefixes)),
@@ -1231,10 +1232,19 @@ func memoryFingerprintStats(records []*common.AccessRecord, historyStart, today 
 		DailyProperties:      uint32(len(dailyProperties)),
 		HistoricalProperties: uint32(len(historicalProperties)),
 	}
+	counts := make([]uint32, 0, len(prefixesByDay))
 	for _, prefixes := range prefixesByDay {
+		if len(prefixes) == 0 {
+			continue
+		}
+		counts = append(counts, uint32(len(prefixes)))
 		if len(prefixes) >= int(suspiciousPrefixes) {
 			stats.SuspiciousDays++
 		}
+	}
+	if len(counts) > 0 {
+		slices.Sort(counts)
+		stats.MedianDailyPrefixes = counts[len(counts)/2]
 	}
 	return stats
 }

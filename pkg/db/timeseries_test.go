@@ -260,6 +260,7 @@ func TestMemoryTimeSeriesRetrieveFingerprintStats(t *testing.T) {
 	want := map[uint64]common.FingerprintStats{
 		1: {
 			HistoricalPrefixes:   4,
+			MedianDailyPrefixes:  3,
 			HistoricalProperties: 2,
 			SuspiciousDays:       2,
 		},
@@ -314,11 +315,12 @@ func TestMemoryTimeSeriesRetrieveFingerprintStatsLimit(t *testing.T) {
 			DailyProperties: 4,
 		},
 		6: {
-			DailyPrefixes:   32,
+			DailyPrefixes:   101,
 			DailyProperties: 256,
 		},
 		8: {
 			HistoricalPrefixes:   13,
+			MedianDailyPrefixes:  13,
 			HistoricalProperties: 13,
 			SuspiciousDays:       1,
 		},
@@ -343,7 +345,7 @@ func TestMemoryTimeSeriesRetrieveFingerprintStatsErrors(t *testing.T) {
 		},
 		{
 			Limit:              1,
-			SuspiciousPrefixes: 98,
+			SuspiciousPrefixes: 102,
 		},
 	} {
 		if _, err := ts.RetrieveFingerprintStats(t.Context(), now, query); !errors.Is(err, ErrInvalidInput) {

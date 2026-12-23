@@ -12,6 +12,7 @@ import (
 func TestFingerprintNetworkBackpressure(t *testing.T) {
 	// With no log consumer, the issued puzzle must still count toward the next request
 	levels := NewLevels(nil, 0, time.Minute)
+	levels.fingerprints.Load().snapshot.Store(&fingerprintSnapshot{asOf: time.Now()})
 	record := &common.AccessRecord{
 		Fingerprint:  42,
 		IPFamily:     4,
@@ -31,6 +32,7 @@ func TestFingerprintNetworks(t *testing.T) {
 	now := time.Now()
 	levels := NewLevels(nil, 4, time.Minute)
 	state := levels.fingerprints.Load()
+	state.snapshot.Store(&fingerprintSnapshot{asOf: now})
 	observe := func(record *common.AccessRecord) {
 		t.Helper()
 		if err := levels.RecordAccess(t.Context(), record); err != nil {

@@ -57,67 +57,32 @@ func (a *SelfHostingAlgorithm) Difficulty(
 	)
 }
 
-// The historical prefix cap must match the uniqUpTo state in ClickHouse: 32 networks/day * 3 days.
 const (
 	FingerprintHistoryDays       = 3
 	FingerprintPrefixAllowance   = 2
 	FingerprintPropertyAllowance = 1
-	fingerprintPrefixDoublings   = 4
-	fingerprintPropertyDoublings = 8
-	FingerprintDailyPrefixCap    = FingerprintPrefixAllowance << fingerprintPrefixDoublings
-	FingerprintDailyPropertyCap  = FingerprintPropertyAllowance << fingerprintPropertyDoublings
+	FingerprintDailyPrefixCap    = 100 // Match uniqUpTo(100) for both daily and historical counts.
+	FingerprintDailyPropertyCap  = 256
 )
 
-// FingerprintDifficulty adds work when a client profile rotates through many networks. An attacker can spread
-// requests across IPs and stay below live rate limits, yet keep using the same profile. We count the distinct
-// IPv4 /24 and IPv6 /48 prefixes that requested puzzles with that fingerprint.
+// FingerprintDifficulty charges for growth in distinct IPv4 /24 and IPv6 /48 networks. Unrelated browsers
+// can share a JA4, so compare today's count to the median daily count over the last three complete UTC days.
 //
-// Unrelated browsers can share a JA4. Only the live user bucket also takes the client IP into account.
+// uniqUpTo(100) reports 101 for any higher count. Once the median reaches 101, further growth adds no penalty.
+// This avoids penalizing unrelated visitors when normal traffic on a popular JA4 looks like network rotation.
 //
 // People switch networks in normal use. Fukuda, Asai and Nagami (IMC 2015, section 3.4, table 5) found that
 // about 40% of WiFi users in their Tokyo sample connected to at least two access points in a day. On 3.2% of
 // user-days they used four or more. Several access points can share a public IP, and one device can use IPv4,
 // IPv6, a VPN or a mobile carrier.
 // https://conferences2.sigcomm.org/imc/2015/papers/p253.pdf
-//
-// requestsToDifficulty scales live traffic with growth but adds these levels directly. This gives network rotation
-// the same cost on slow and fast settings. Constant difficulty ignores both signals.
 func FingerprintDifficulty(stats common.FingerprintStats) float64 {
-	const (
-		// Allow two networks for free. Each doubling adds four levels before the combined cap.
-		networkCap   = 16.0
-		networkSlope = networkCap / fingerprintPrefixDoublings
-
-		// Visiting several properties is a weaker signal because one operator can run several sites for the same
-		// audience. Each doubling above one property adds half a level, so 16 add just two levels. We stop at
-		// four levels to limit the cost of visiting many sites to sqrt(2) times the work.
-		propertyCap   = 4.0
-		propertySlope = propertyCap / fingerprintPropertyDoublings
-
-		// Unrelated browsers can share a JA4. Limit all fingerprint signals together to one doubling of work.
-		totalCap = 8.0
-	)
-
-	// Count each network or property once across the completed days and include quiet days in the divisor.
-	// Take the larger score so revisiting the same networks does not pay twice.
-	historicalPrefixes := float64(stats.HistoricalPrefixes) / FingerprintHistoryDays
-	daily := spreadLevels(float64(stats.DailyPrefixes), FingerprintPrefixAllowance, networkSlope, networkCap)
-	historical := spreadLevels(historicalPrefixes, FingerprintPrefixAllowance, networkSlope, networkCap)
-
-	// Reusing the same networks on multiple days does not increase the historical count.
-	// Each suspicious day adds a quarter level at four networks today and nothing at two.
-	persistence := float64(min(stats.SuspiciousDays, FingerprintHistoryDays)) * daily / networkCap
-
-	properties := max(float64(stats.DailyProperties), float64(stats.HistoricalProperties)/FingerprintHistoryDays)
-	propertyLevels := spreadLevels(properties, FingerprintPropertyAllowance, propertySlope, propertyCap)
-	return min(totalCap, max(daily, historical)+persistence+propertyLevels)
-}
-
-func spreadLevels(count, allowance, levelsPerDoubling, maxLevels float64) float64 {
-	if count <= allowance {
+	baseline := max(FingerprintPrefixAllowance, stats.MedianDailyPrefixes)
+	if stats.DailyPrefixes <= baseline {
 		return 0
 	}
-	return min(maxLevels, levelsPerDoubling*math.Log2(count/allowance))
+	// Each doubling adds four levels, up to four times the work.
+	return min(16.0, 4*math.Log2(float64(stats.DailyPrefixes)/float64(baseline)))
 }
 
 /*
