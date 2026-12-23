@@ -186,7 +186,13 @@ type rateCapturingAlgorithm struct {
 	userLevel leakybucket.TLevel
 }
 
-func (a *rateCapturingAlgorithm) Difficulty(_ *leakybucket.AddResult, user *leakybucket.AddResult, _ difficulty.Property, traffic leakybucket.PropertyTraffic, history common.FingerprintStats) common.DifficultyBreakdown {
+func (a *rateCapturingAlgorithm) Difficulty(
+	_ *leakybucket.AddResult,
+	user *leakybucket.AddResult,
+	_ difficulty.Property,
+	traffic leakybucket.PropertyTraffic,
+	history common.FingerprintStats,
+) common.DifficultyBreakdown {
 	a.traffic = traffic
 	a.history = history
 	a.userLevel = user.CurrLevel

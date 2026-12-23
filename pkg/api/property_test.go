@@ -997,9 +997,16 @@ func TestApiUpdatePropertiesPartialPreservesOmitted(t *testing.T) {
 	)
 	initialValidity := 12 * time.Hour
 	initialEdge := time.Hour
-	if _, err := store.Pool.Exec(ctx,
+	if _, err := store.Pool.Exec(
+		ctx,
 		`UPDATE backend.properties SET name=$2, level=$3, growth=$4::backend.difficulty_growth, validity_interval=$5::interval, allow_subdomains=TRUE, allow_localhost=TRUE, max_replay_count=$6, edge_token_validity_interval=$7::interval WHERE id=$1`,
-		property.ID, initialName, initialLevel, initialGrowth, "12 hours", initialReplay, "1 hour",
+		property.ID,
+		initialName,
+		initialLevel,
+		initialGrowth,
+		"12 hours",
+		initialReplay,
+		"1 hour",
 	); err != nil {
 		t.Fatal(err)
 	}

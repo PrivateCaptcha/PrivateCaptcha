@@ -147,7 +147,13 @@ func (l *Levels) StopBackfill() {
 	l.backfillCancel()
 }
 
-func (l *Levels) DifficultyEx(ctx context.Context, fingerprint, userKey common.TFingerprint, p Property, tnow time.Time, traffic leakybucket.PropertyTraffic) (common.DifficultyBreakdown, leakybucket.TLevel, error) {
+func (l *Levels) DifficultyEx(
+	ctx context.Context,
+	fingerprint, userKey common.TFingerprint,
+	p Property,
+	tnow time.Time,
+	traffic leakybucket.PropertyTraffic,
+) (common.DifficultyBreakdown, leakybucket.TLevel, error) {
 	propertyAddResult := l.propertyBuckets.Add(p.ID(), 1, tnow)
 	var backfillErr error
 	if !propertyAddResult.Found {

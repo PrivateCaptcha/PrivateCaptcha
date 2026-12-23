@@ -37,7 +37,13 @@ const (
 
 type propertyLevelDifficulty struct{}
 
-func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic, _ common.FingerprintStats) common.DifficultyBreakdown {
+func (propertyLevelDifficulty) Difficulty(
+	_ *leakybucket.AddResult,
+	_ *leakybucket.AddResult,
+	property difficulty.Property,
+	_ leakybucket.PropertyTraffic,
+	_ common.FingerprintStats,
+) common.DifficultyBreakdown {
 	return common.DifficultyBreakdown{Base: uint8(property.Level())}
 }
 
