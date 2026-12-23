@@ -16,7 +16,7 @@ type Algorithm interface {
 		property Property,
 		traffic leakybucket.PropertyTraffic,
 		history common.FingerprintStats,
-	) uint8
+	) common.DifficultyBreakdown
 }
 
 // Unlike SaaS version, self-hosting installation has no privilege of having enriched (or even aggregated) global
@@ -39,12 +39,12 @@ func (a *SelfHostingAlgorithm) Difficulty(
 	property Property,
 	traffic leakybucket.PropertyTraffic,
 	history common.FingerprintStats,
-) uint8 {
+) common.DifficultyBreakdown {
 	minDifficulty := float64(max(int16(common.MinDifficultyLevel), min(property.Level(), int16(common.MaxDifficultyLevel))))
 
 	growth := growthMultiplier(property.Growth())
-	if growth <= 0 {
-		return uint8(min(minDifficulty, 255.0))
+	if growth <= 0 || minDifficulty == 255 {
+		return common.DifficultyBreakdown{Base: uint8(minDifficulty)}
 	}
 
 	return a.requestsToDifficulty(userData.CurrLevel,
@@ -72,7 +72,7 @@ const (
 // requests across IPs and stay below live rate limits, yet keep using the same profile. We count the distinct
 // IPv4 /24 and IPv6 /48 prefixes that requested puzzles with that fingerprint.
 //
-// NOTE: (unlikely, but) unrelated browsers can share a JA4 and also we have a fallback based on an IP (for misconfiguration)
+// Unrelated browsers can share a JA4. Only the live user bucket also takes the client IP into account.
 //
 // People switch networks in normal use. Fukuda, Asai and Nagami (IMC 2015, section 3.4, table 5) found that
 // about 40% of WiFi users in their Tokyo sample connected to at least two access points in a day. On 3.2% of
@@ -168,16 +168,7 @@ func (a *SelfHostingAlgorithm) requestsToDifficulty(
 	baseDifficulty float64,
 	growth float64,
 	historyLevels float64,
-) uint8 {
-	if baseDifficulty >= 255.0 {
-		return 255
-	}
-
-	headroomDifficulty := 255.0 - baseDifficulty
-	if headroomDifficulty <= 0 {
-		return 255
-	}
-
+) common.DifficultyBreakdown {
 	const (
 		userRef            = 8.0 // U8
 		propertyRefBuckets = 4.0 // K
@@ -195,18 +186,7 @@ func (a *SelfHostingAlgorithm) requestsToDifficulty(
 	// Raw pressure is measured in "work doubling units" (e.g. userRawPressure == 1 means "user component asks +100 work")
 	userRawPressure := log2p(u/userRef) * wu / totalWeight
 	propertyRawPressure := log2p(p/propertyRef+VerificationRateDeviation(verificationRate)) * wp / totalWeight
-	rawPressure := userRawPressure + propertyRawPressure
-
-	headroom := headroomDifficulty / 8.0
-	// Growth scales only live traffic. Applying it to history would weaken rotation detection on slow settings
-	// and exceed the 20-level cap on fast ones. Convert history to work doublings, then clamp and round once.
-	effectivePressure := math.Min(headroom, growth*rawPressure+historyLevels/8.0)
-	difficulty := baseDifficulty + math.Round(8.0*effectivePressure)
-	if difficulty >= 255.0 {
-		return 255
-	}
-
-	return uint8(difficulty)
+	return common.NewDifficultyBreakdown(baseDifficulty, 8*growth*propertyRawPressure, 8*growth*userRawPressure, historyLevels)
 }
 
 func VerificationRateDeviation(rate float64) float64 {

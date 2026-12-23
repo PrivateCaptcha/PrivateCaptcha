@@ -20,7 +20,16 @@ flowchart LR
 
 ## Effective puzzle difficulty
 
-Use `avgMerge(avg_difficulty)` on `request_logs_5m` or `request_logs_1h` for average difficulty before challenge encoding. Missing values (zero) count as requests but are excluded from the average. A bucket with no measurements returns `NaN`.
+On `request_logs_5m` or `request_logs_1h`, sum the four `avgMerge` results before rounding to get average difficulty before challenge encoding. The [investigation query](difficulty-investigation.sql) does this for both tables.
+
+| Column | Applied difficulty levels |
+| --- | --- |
+| `avg_difficulty_base` | Base after rules |
+| `avg_difficulty_property` | Property traffic and verification imbalance |
+| `avg_difficulty_user` | Live user pressure, including any amplification by property traffic |
+| `avg_difficulty_fingerprint` | Fingerprint history |
+
+These contributions sum to the logical difficulty per puzzle, including at the cap of 255. A zero base marks an unmeasured request. It counts toward volume but is excluded from all four averages. A bucket with no measurements returns `NaN`.
 
 ## Finalization
 
@@ -65,7 +74,7 @@ The total is a recovery heuristic, not proof that every dimension is complete.
 
 Set `PC_FINGERPRINT_HEADER` to a trusted proxy's client profile header (e.g. JA4) and `PC_RATE_LIMIT_HEADER` to its client IP header. Changes to `PC_RATE_LIMIT_HEADER` require a restart.
 
-The [difficulty scorer](../pkg/difficulty/algorithm.go) uses distinct networks and properties per fingerprint for today and the previous three complete UTC days.
+The [difficulty scorer](../pkg/difficulty/algorithm.go) uses distinct networks and properties per fingerprint for today and the previous three complete UTC days. For a shared profile such as JA4, the live user bucket also includes the client IP so different IPs do not accumulate each other's requests. ClickHouse receives the profile fingerprint and masked network prefix, not the live bucket key.
 
 ## Deletion Invariants
 

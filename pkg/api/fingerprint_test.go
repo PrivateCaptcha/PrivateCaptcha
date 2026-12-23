@@ -37,30 +37,43 @@ func TestFingerprintHeaderReload(t *testing.T) {
 	req.Header.Set("X-Profile", "browser:1.2")
 	req.Header.Set("X-Custom-IP", "192.0.2.1")
 	remote := netip.MustParseAddr("203.0.113.1")
-	if _, track := v.requestFingerprint(req, remote); track {
+	if _, _, track := v.requestFingerprint(req, remote); track {
 		t.Fatal("fingerprint tracking was enabled before the first update")
 	}
 	if err := v.Update(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	profileID, track := v.requestFingerprint(req, remote)
+	profileID, userKey, track := v.requestFingerprint(req, remote)
 	if !track {
 		t.Fatal("initial update did not enable tracking")
 	}
+	keys := map[common.TFingerprint]bool{userKey: true}
+	for _, addr := range []string{"2001:db8::1", "2001:db8::2", "2001:db8:1::1"} {
+		id, key, _ := v.requestFingerprint(req, netip.MustParseAddr(addr))
+		if id != profileID || keys[key] {
+			t.Fatalf("expected shared history and a distinct user bucket for %s", addr)
+		}
+		keys[key] = true
+	}
+	req.Header.Set("X-Profile", "browser:2.0")
+	if _, otherKey, _ := v.requestFingerprint(req, remote); otherKey == userKey {
+		t.Fatal("distinct profiles on the same IP shared a live bucket")
+	}
+	req.Header.Set("X-Profile", "browser:1.2")
 	// The rate limiter still reads X-Custom-IP until restart.
 	ipHeader = "X-Profile"
 	env.Update(t.Context())
 	v.FingerprintHeaderKey = clientIP
 	v.UpdateConfigs(t.Context())
-	ipID, track := v.requestFingerprint(req, remote)
-	if track || ipID == profileID {
+	ipID, ipKey, track := v.requestFingerprint(req, remote)
+	if track || ipID == profileID || ipKey != ipID {
 		t.Fatal("IP header did not replace the profile header")
 	}
 
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		for range 1000 {
-			id, track := v.requestFingerprint(req, remote)
+			id, _, track := v.requestFingerprint(req, remote)
 			if (track && id != profileID) || (!track && id != ipID) {
 				t.Errorf("inconsistent fingerprint and tracking flag: %d, %t", id, track)
 				return
@@ -89,7 +102,7 @@ func TestFingerprintAndChallengeReadsDoNotWaitForAdmission(t *testing.T) {
 	defer v.verificationMu.Unlock()
 	done := make(chan bool, 1)
 	go func() {
-		_, track := v.requestFingerprint(req, remote)
+		_, _, track := v.requestFingerprint(req, remote)
 		done <- track && v.argon2IDEnabled()
 	}()
 	select {
@@ -153,6 +166,13 @@ func TestFingerprintNetworkObservation(t *testing.T) {
 				if algorithm.history != want {
 					t.Fatalf("request %d: history = %+v, want %+v", i, algorithm.history, want)
 				}
+				wantLevel := leakybucket.TLevel(i + 1) // Fixed IP header for all requests.
+				if tc.track || tc.value == "" || len(tc.value) > 256 {
+					wantLevel = []leakybucket.TLevel{1, 2, 1, 1}[i]
+				}
+				if algorithm.userLevel != wantLevel {
+					t.Fatalf("request %d from %s: user level = %d, want %d", i, ip, algorithm.userLevel, wantLevel)
+				}
 			}
 		})
 	}
@@ -188,7 +208,7 @@ func TestGetPuzzleWithFingerprintHeader(t *testing.T) {
 	req, w, srv := buildPuzzleRequest(t, sitekey)
 	req.Header.Set("Origin", common_test.PrependProtocol(property.Domain))
 	req.Header.Set("X-Fingerprint", "test-fingerprint-value-12345")
-	if _, track := server.Verifier.requestFingerprint(req, netip.MustParseAddr("192.0.2.1")); !track {
+	if _, _, track := server.Verifier.requestFingerprint(req, netip.MustParseAddr("192.0.2.1")); !track {
 		t.Fatal("reloaded fingerprint header did not enable tracking")
 	}
 

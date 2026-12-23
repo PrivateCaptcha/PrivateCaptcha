@@ -54,7 +54,7 @@ func TestBackfillLevels(t *testing.T) {
 		})
 	}
 
-	var diff uint8
+	var diff common.DifficultyBreakdown
 	var level leakybucket.TLevel
 	// NOTE: for the buckets that are "the same", we will not update {leakRate} on the 2+ go as
 	// from the bucket's perspective following events will be "in the past" (time will be advanced on the 1st go)
@@ -72,7 +72,7 @@ func TestBackfillLevels(t *testing.T) {
 			fingerprint := fingerprints[rand.Intn(len(fingerprints))]
 			t := btime.Add(time.Duration(i) * diffInterval)
 			recordAccess(fingerprint, t)
-			diff, level, _ = levels.DifficultyEx(ctx, fingerprint, prop, t, neutral)
+			diff, level, _ = levels.DifficultyEx(ctx, fingerprint, fingerprint, prop, t, neutral)
 			if (i+1)%250 == 0 {
 				slog.Debug("Simulating requests", "difficulty", diff, "level", level, "eventTime", t, "i", i, "bucket", bucket)
 			}
@@ -82,9 +82,9 @@ func TestBackfillLevels(t *testing.T) {
 	fingerprint := common.RandomFingerprint()
 	// reinit diff to neglect effect of other properties
 	recordAccess(fingerprint, tnow)
-	diff, level, _ = levels.DifficultyEx(ctx, fingerprint, prop, tnow, neutral)
+	diff, level, _ = levels.DifficultyEx(ctx, fingerprint, fingerprint, prop, tnow, neutral)
 
-	if diff == uint8(common.DifficultyLevelSmall) {
+	if diff.Total() == uint8(common.DifficultyLevelSmall) {
 		t.Errorf("Difficulty did not grow: %v", diff)
 	}
 
@@ -96,16 +96,16 @@ func TestBackfillLevels(t *testing.T) {
 
 	// now this should cause the backfill request to be fired
 	recordAccess(fingerprint, tnow)
-	resetDifficulty, resetLevel, _ := levels.DifficultyEx(ctx, fingerprint, prop, tnow, neutral)
+	resetDifficulty, resetLevel, _ := levels.DifficultyEx(ctx, fingerprint, fingerprint, prop, tnow, neutral)
 	if resetLevel != 1 {
 		t.Errorf("Unexpected level after stats reset: %v", resetLevel)
 	}
-	if resetDifficulty >= diff {
+	if resetDifficulty.Total() >= diff.Total() {
 		t.Errorf("Difficulty did not drop after stats reset: reset=%v before=%v", resetDifficulty, diff)
 	}
 
 	backfilled := false
-	var actualDifficulty uint8
+	var actualDifficulty common.DifficultyBreakdown
 	var actualLevel leakybucket.TLevel
 	// The retry loop can add only a few live requests, so this proves historical stats were loaded.
 	minBackfilledLevel := leakybucket.TLevel(iterations)
@@ -114,7 +114,7 @@ func TestBackfillLevels(t *testing.T) {
 		// give time to backfill difficulty
 		time.Sleep(1 * time.Second)
 		recordAccess(fingerprint, tnow)
-		actualDifficulty, actualLevel, _ = levels.DifficultyEx(ctx, fingerprint, prop, tnow, neutral)
+		actualDifficulty, actualLevel, _ = levels.DifficultyEx(ctx, fingerprint, fingerprint, prop, tnow, neutral)
 		if actualLevel > minBackfilledLevel {
 			backfilled = true
 			break

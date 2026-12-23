@@ -37,8 +37,8 @@ const (
 
 type propertyLevelDifficulty struct{}
 
-func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic, _ common.FingerprintStats) uint8 {
-	return uint8(property.Level())
+func (propertyLevelDifficulty) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, property difficulty.Property, _ leakybucket.PropertyTraffic, _ common.FingerprintStats) common.DifficultyBreakdown {
+	return common.DifficultyBreakdown{Base: uint8(property.Level())}
 }
 
 func newStubSystemRules(ctx context.Context) *rules.CompiledRules {

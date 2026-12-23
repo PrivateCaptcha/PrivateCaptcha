@@ -34,7 +34,7 @@ func TestDifficultyFormula(t *testing.T) {
 		t.Run(fmt.Sprintf("difficulty_%v", i), func(t *testing.T) {
 			a := NewDifficultyAlgorithm(5 * time.Minute)
 			growth := growthMultiplier(tc.growthLevel)
-			actual := a.requestsToDifficulty(tc.userLevel, tc.propertyLevel, 1.0, 1.0, tc.minDifficulty, growth, 0)
+			actual := a.requestsToDifficulty(tc.userLevel, tc.propertyLevel, 1.0, 1.0, tc.minDifficulty, growth, 0).Total()
 			if actual != tc.expected {
 				t.Errorf("Actual difficulty (%v) is different from expected (%v)", actual, tc.expected)
 			}
@@ -46,7 +46,7 @@ func TestDifficultyFormulaIncreasesForVerificationRateDeviation(t *testing.T) {
 	a := NewDifficultyAlgorithm(5 * time.Minute)
 
 	difficulty := func(rate float64) uint8 {
-		return a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0, 0)
+		return a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0, 0).Total()
 	}
 
 	neutral := difficulty(1.0)
@@ -69,7 +69,7 @@ func TestDifficultyFormulaBoundsOneSidedVerificationRates(t *testing.T) {
 	a := NewDifficultyAlgorithm(5 * time.Minute)
 
 	for _, rate := range []float64{0, math.Inf(1)} {
-		actual := a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0, 0)
+		actual := a.requestsToDifficulty(0, 0, 1.0, rate, 100, 1.0, 0).Total()
 		if actual <= 100 || actual >= 255 {
 			t.Errorf("Difficulty for verification rate %v = %d, want bounded increase", rate, actual)
 		}
@@ -109,7 +109,7 @@ func TestFingerprintDifficulty(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			property := NewStubProperty(1, true, 1, 1, 100, tc.growth)
-			if got := algorithm.Difficulty(&leakybucket.AddResult{}, &leakybucket.AddResult{}, property, traffic, tc.stats); got != tc.want {
+			if got := algorithm.Difficulty(&leakybucket.AddResult{}, &leakybucket.AddResult{}, property, traffic, tc.stats).Total(); got != tc.want {
 				t.Fatalf("difficulty = %d, want %d", got, tc.want)
 			}
 		})
@@ -117,13 +117,14 @@ func TestFingerprintDifficulty(t *testing.T) {
 	// The separate contributions round to 1 and 2, but the sum rounds to 4
 	property := NewStubProperty(1, true, 1, 1, 100, dbgen.DifficultyGrowthMedium)
 	history := common.FingerprintStats{DailyPrefixes: 3}
-	if got := algorithm.Difficulty(&leakybucket.AddResult{}, &leakybucket.AddResult{CurrLevel: 2}, property, traffic, history); got != 104 {
-		t.Errorf("combined live and fingerprint pressure = %d, want 104", got)
+	got := algorithm.Difficulty(&leakybucket.AddResult{}, &leakybucket.AddResult{CurrLevel: 2}, property, traffic, history)
+	if got.Total() != 104 || got.User != 1 || got.Fingerprint != 3 {
+		t.Errorf("combined live and fingerprint pressure = %+v, want 100 + 1 + 3", got)
 	}
 	user := &leakybucket.AddResult{CurrLevel: 8}
 	for _, base := range []int16{100, 240} {
 		property := NewStubProperty(1, true, 1, 1, base, dbgen.DifficultyGrowthMedium)
-		got := algorithm.Difficulty(&leakybucket.AddResult{}, user, property, traffic, large)
+		got := algorithm.Difficulty(&leakybucket.AddResult{}, user, property, traffic, large).Total()
 		if want := uint8(min(255, base+4+20)); got != want {
 			t.Errorf("live pressure + history at %d = %d, want %d", base, got, want)
 		}
@@ -157,14 +158,57 @@ func TestFingerprintDifficultyPersistence(t *testing.T) {
 	}
 }
 
+func TestDifficultyBreakdown(t *testing.T) {
+	a := NewDifficultyAlgorithm(5 * time.Minute)
+	traffic := leakybucket.PropertyTraffic{VerificationRate: 2}
+	history := common.FingerprintStats{DailyPrefixes: 8}
+	user := &leakybucket.AddResult{CurrLevel: 8}
+	for _, tc := range []struct {
+		base   int16
+		growth dbgen.DifficultyGrowth
+		want   common.DifficultyBreakdown
+	}{
+		{
+			base:   152,
+			growth: dbgen.DifficultyGrowthMedium,
+			want: common.DifficultyBreakdown{
+				Base:        152,
+				Property:    4,
+				User:        4,
+				Fingerprint: 8,
+			},
+		},
+		{
+			base:   249,
+			growth: dbgen.DifficultyGrowthMedium,
+			want: common.DifficultyBreakdown{
+				Base:     249,
+				Property: 4,
+				User:     2,
+			},
+		},
+		{
+			base:   152,
+			growth: dbgen.DifficultyGrowthConstant,
+			want:   common.DifficultyBreakdown{Base: 152},
+		},
+	} {
+		p := NewStubProperty(1, true, 1, 1, tc.base, tc.growth)
+		got := a.Difficulty(&leakybucket.AddResult{}, user, p, traffic, history)
+		if got != tc.want {
+			t.Errorf("base %d growth %s: got %+v, want %+v", tc.base, tc.growth, got, tc.want)
+		}
+	}
+}
+
 func TestDifficultyUsesVerificationRate(t *testing.T) {
 	a := NewDifficultyAlgorithm(5 * time.Minute)
 	property := NewStubProperty(1, true, 1, 1, 100, dbgen.DifficultyGrowthMedium)
 	propertyData := &leakybucket.AddResult{LeakRate: 1.0}
 	userData := &leakybucket.AddResult{}
 
-	neutral := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 1}, common.FingerprintStats{})
-	imbalanced := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 3}, common.FingerprintStats{})
+	neutral := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 1}, common.FingerprintStats{}).Total()
+	imbalanced := a.Difficulty(propertyData, userData, property, leakybucket.PropertyTraffic{VerificationRate: 3}, common.FingerprintStats{}).Total()
 	if imbalanced <= neutral {
 		t.Errorf("Imbalanced verification difficulty = %d, want greater than neutral difficulty %d", imbalanced, neutral)
 	}
@@ -174,9 +218,9 @@ type capturingAlgorithm struct {
 	traffic leakybucket.PropertyTraffic
 }
 
-func (a *capturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ Property, traffic leakybucket.PropertyTraffic, _ common.FingerprintStats) uint8 {
+func (a *capturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ Property, traffic leakybucket.PropertyTraffic, _ common.FingerprintStats) common.DifficultyBreakdown {
 	a.traffic = traffic
-	return 100
+	return common.DifficultyBreakdown{Base: 100}
 }
 
 func TestLevelsForwardsVerificationRate(t *testing.T) {
@@ -188,7 +232,7 @@ func TestLevelsForwardsVerificationRate(t *testing.T) {
 		VerificationRate: 3,
 		RecentPuzzleRPS:  4,
 	}
-	levels.DifficultyEx(t.Context(), 1, property, time.Now(), want)
+	levels.Difficulty(t.Context(), 1, property, time.Now(), want)
 
 	if algorithm.traffic != want {
 		t.Errorf("Algorithm traffic = %+v, want %+v", algorithm.traffic, want)

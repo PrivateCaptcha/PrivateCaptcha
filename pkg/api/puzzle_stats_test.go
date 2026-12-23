@@ -154,8 +154,11 @@ func TestPuzzleRequestStats(t *testing.T) {
 
 	select {
 	case record := <-capture.accessRecords:
-		if want := issued.Difficulty() + puzzle.Argon2IDDifficultyOffset; record.Difficulty != want {
-			t.Errorf("Difficulty = %d, want logical difficulty %d", record.Difficulty, want)
+		if want := issued.Difficulty() + puzzle.Argon2IDDifficultyOffset; record.Difficulty.Total() != want {
+			t.Errorf("Difficulty = %+v, want logical difficulty %d", record.Difficulty, want)
+		}
+		if record.Difficulty.Base != 176 {
+			t.Errorf("rule-adjusted base = %d, want 176", record.Difficulty.Base)
 		}
 		if record.RuleID != ruleID {
 			t.Errorf("RuleID = %d, want %d", record.RuleID, ruleID)
@@ -178,14 +181,16 @@ func TestPuzzleRequestStats(t *testing.T) {
 }
 
 type rateCapturingAlgorithm struct {
-	traffic leakybucket.PropertyTraffic
-	history common.FingerprintStats
+	traffic   leakybucket.PropertyTraffic
+	history   common.FingerprintStats
+	userLevel leakybucket.TLevel
 }
 
-func (a *rateCapturingAlgorithm) Difficulty(_ *leakybucket.AddResult, _ *leakybucket.AddResult, _ difficulty.Property, traffic leakybucket.PropertyTraffic, history common.FingerprintStats) uint8 {
+func (a *rateCapturingAlgorithm) Difficulty(_ *leakybucket.AddResult, user *leakybucket.AddResult, _ difficulty.Property, traffic leakybucket.PropertyTraffic, history common.FingerprintStats) common.DifficultyBreakdown {
 	a.traffic = traffic
 	a.history = history
-	return uint8(common.DifficultyLevelMedium)
+	a.userLevel = user.CurrLevel
+	return common.DifficultyBreakdown{Base: uint8(common.DifficultyLevelMedium)}
 }
 
 func TestPuzzleForRequestUsesPropertyVerificationRate(t *testing.T) {
@@ -284,25 +289,48 @@ func TestRequestDifficultyRollups(t *testing.T) {
 	next := hour.Add(5 * time.Minute)
 	unmeasured := hour.Add(time.Hour)
 	legacy := unmeasured.Add(5 * time.Minute)
-	record := func(at time.Time, level uint8) *common.AccessRecord {
+	record := func(at time.Time, parts common.DifficultyBreakdown) *common.AccessRecord {
 		return &common.AccessRecord{
 			UserID:     10,
 			OrgID:      11,
 			PropertyID: propertyID,
 			Timestamp:  at,
-			Difficulty: level,
+			Difficulty: parts,
 		}
 	}
 	// Split the first bucket across batches. Missing difficulty still counts as a request.
+	missing := common.DifficultyBreakdown{}
 	for _, batch := range [][]*common.AccessRecord{
-		{record(hour, 152), record(hour, 158)},
-		{record(hour, 170), record(hour, 0), record(next, 199), record(unmeasured, 0)},
+		{
+			record(hour, common.DifficultyBreakdown{Base: 152}),
+			record(hour, common.DifficultyBreakdown{
+				Base:     152,
+				Property: 1,
+				User:     5,
+			}),
+		},
+		{
+			record(hour, common.DifficultyBreakdown{
+				Base:        156,
+				Property:    5,
+				User:        1,
+				Fingerprint: 8,
+			}),
+			record(hour, missing),
+			record(next, common.DifficultyBreakdown{
+				Base:        176,
+				Property:    3,
+				User:        4,
+				Fingerprint: 16,
+			}),
+			record(unmeasured, missing),
+		},
 	} {
 		if err := ts.WriteAccessLogBatch(ctx, batch); err != nil {
 			t.Fatal(err)
 		}
 	}
-	// Older writers omit the difficulty column entirely.
+	// Omitting the components also means unmeasured.
 	if _, err := ts.Clickhouse.ExecContext(ctx, `
 INSERT INTO privatecaptcha.request_logs (user_id, org_id, property_id, timestamp)
 SELECT 10, 11, {property_id:UInt32}, {at:DateTime}`,
@@ -310,28 +338,37 @@ SELECT 10, 11, {property_id:UInt32}, {at:DateTime}`,
 		t.Fatal(err)
 	}
 
-	check := func(table string, at time.Time, wantCount uint64, wantAvg float64) {
+	check := func(table string, at time.Time, wantCount uint64, want [5]float64) {
 		t.Helper()
 		var count uint64
-		var avg float64
+		var avg [5]float64
 		if err := ts.Clickhouse.QueryRowContext(ctx, `
-SELECT sum(count), avgMerge(avg_difficulty)
+SELECT sum(count), base + property + user_steps + history,
+       avgMerge(avg_difficulty_base) AS base, avgMerge(avg_difficulty_property) AS property,
+       avgMerge(avg_difficulty_user) AS user_steps, avgMerge(avg_difficulty_fingerprint) AS history
 FROM `+table+` FINAL
 WHERE property_id = {property_id:UInt32} AND timestamp = {at:DateTime}`,
-			clickhouse.Named("property_id", uint32(propertyID)), clickhouse.DateNamed("at", at, clickhouse.Seconds)).Scan(&count, &avg); err != nil {
+			clickhouse.Named("property_id", uint32(propertyID)), clickhouse.DateNamed("at", at, clickhouse.Seconds)).
+			Scan(&count, &avg[0], &avg[1], &avg[2], &avg[3], &avg[4]); err != nil {
 			t.Fatal(err)
 		}
-		avgMatches := avg == wantAvg || math.IsNaN(avg) && math.IsNaN(wantAvg)
-		if count != wantCount || !avgMatches {
-			t.Errorf("%s at %s: count %d, average %v, want %d and %v", table, at, count, avg, wantCount, wantAvg)
+		if count != wantCount {
+			t.Errorf("%s at %s: count %d, want %d", table, at, count, wantCount)
+		}
+		for i, v := range avg {
+			if v != want[i] && !(math.IsNaN(v) && math.IsNaN(want[i])) {
+				t.Errorf("%s at %s: averages %v, want %v", table, at, avg, want)
+				break
+			}
 		}
 	}
-	check(db.AccessLogTableName5m, hour, 4, 160)
-	check(db.AccessLogTableName5m, next, 1, 199)
-	check(db.AccessLogTableName1h, hour, 5, 169.75)
-	check(db.AccessLogTableName5m, unmeasured, 1, math.NaN())
-	check(db.AccessLogTableName5m, legacy, 1, math.NaN())
-	check(db.AccessLogTableName1h, unmeasured, 2, math.NaN())
+	empty := [5]float64{math.NaN(), math.NaN(), math.NaN(), math.NaN(), math.NaN()}
+	check(db.AccessLogTableName5m, hour, 4, [5]float64{160, 460.0 / 3, 2, 2, 8.0 / 3})
+	check(db.AccessLogTableName5m, next, 1, [5]float64{199, 176, 3, 4, 16})
+	check(db.AccessLogTableName1h, hour, 5, [5]float64{169.75, 159, 2.25, 2.5, 6})
+	check(db.AccessLogTableName5m, unmeasured, 1, empty)
+	check(db.AccessLogTableName5m, legacy, 1, empty)
+	check(db.AccessLogTableName1h, unmeasured, 2, empty)
 }
 
 func TestPuzzleOutcomeCorrelation(t *testing.T) {

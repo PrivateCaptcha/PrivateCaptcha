@@ -21,7 +21,7 @@ var (
 )
 
 const (
-	// DefaultUserLeakPerMinute is the sustained allowance per fingerprint.
+	// DefaultUserLeakPerMinute is the sustained allowance per live user bucket.
 	DefaultUserLeakPerMinute = 4
 	// Serialized buckets carry their original leak interval. Start fresh on upgrade.
 	userBucketsCacheFilename      = "user_buckets_v2.gob"
@@ -147,24 +147,23 @@ func (l *Levels) StopBackfill() {
 	l.backfillCancel()
 }
 
-func (l *Levels) DifficultyEx(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, traffic leakybucket.PropertyTraffic) (uint8, leakybucket.TLevel, error) {
+func (l *Levels) DifficultyEx(ctx context.Context, fingerprint, userKey common.TFingerprint, p Property, tnow time.Time, traffic leakybucket.PropertyTraffic) (common.DifficultyBreakdown, leakybucket.TLevel, error) {
 	propertyAddResult := l.propertyBuckets.Add(p.ID(), 1, tnow)
 	var backfillErr error
 	if !propertyAddResult.Found {
 		backfillErr = l.backfillProperty(ctx, p)
 	}
 
-	userAddResult := l.userBuckets.Add(fingerprint, 1, tnow)
+	userAddResult := l.userBuckets.Add(userKey, 1, tnow)
 
 	history := l.fingerprintStats(fingerprint, tnow)
-	difficulty := l.algorithm.Difficulty(&propertyAddResult, &userAddResult, p, traffic, history)
-
-	return difficulty, propertyAddResult.CurrLevel, backfillErr
+	diff := l.algorithm.Difficulty(&propertyAddResult, &userAddResult, p, traffic, history)
+	return diff, propertyAddResult.CurrLevel, backfillErr
 }
 
 func (l *Levels) Difficulty(ctx context.Context, fingerprint common.TFingerprint, p Property, tnow time.Time, traffic leakybucket.PropertyTraffic) uint8 {
-	diff, _, _ := l.DifficultyEx(ctx, fingerprint, p, tnow, traffic)
-	return diff
+	diff, _, _ := l.DifficultyEx(ctx, fingerprint, fingerprint, p, tnow, traffic)
+	return diff.Total()
 }
 
 func (l *Levels) fingerprintStats(id common.TFingerprint, now time.Time) common.FingerprintStats {

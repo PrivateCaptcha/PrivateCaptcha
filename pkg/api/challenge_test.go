@@ -54,8 +54,8 @@ func TestChallengeMapping(t *testing.T) {
 
 type fixedPuzzleDifficulty uint8
 
-func (a fixedPuzzleDifficulty) Difficulty(*leakybucket.AddResult, *leakybucket.AddResult, difficulty.Property, leakybucket.PropertyTraffic, common.FingerprintStats) uint8 {
-	return uint8(a)
+func (a fixedPuzzleDifficulty) Difficulty(*leakybucket.AddResult, *leakybucket.AddResult, difficulty.Property, leakybucket.PropertyTraffic, common.FingerprintStats) common.DifficultyBreakdown {
+	return common.DifficultyBreakdown{Base: uint8(a)}
 }
 
 func TestPuzzleForRequestChallenge(t *testing.T) {

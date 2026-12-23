@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math/bits"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -501,14 +502,16 @@ func selectPropertyChallenge(selected dbgen.ChallengeType, logical uint8, captch
 	}
 }
 
-func (v *Verifier) requestFingerprint(r *http.Request, contextIP any) (fingerprint common.TFingerprint, trackNetworks bool) {
+func (v *Verifier) requestFingerprint(r *http.Request, contextIP any) (fingerprint, userKey common.TFingerprint, trackNetworks bool) {
 	hash, err := blake2b.New256(v.UserFingerprintKey.Value())
 	if err != nil {
 		slog.ErrorContext(r.Context(), "Failed to create blake2b hmac", common.ErrAttr(err))
-		return common.RandomFingerprint(), false
+		id := common.RandomFingerprint()
+		return id, id, false
 	}
 
 	settings := v.puzzleSettings.Load()
+	ip, hasIP := contextIP.(netip.Addr)
 	var headerValue string
 	if settings.fingerprintHeader != "" {
 		headerValue = r.Header.Get(settings.fingerprintHeader)
@@ -516,13 +519,25 @@ func (v *Verifier) requestFingerprint(r *http.Request, contextIP any) (fingerpri
 	if len(headerValue) > 0 && len(headerValue) <= 256 {
 		hash.Write([]byte(headerValue))
 		trackNetworks = settings.trackNetwork
-	} else if ip, ok := contextIP.(netip.Addr); ok {
+	} else if hasIP {
 		hash.Write(ip.AsSlice())
 	} else {
 		slog.ErrorContext(r.Context(), "Rate limit context key type mismatch", "ip", contextIP)
 		hash.Write([]byte(r.RemoteAddr))
 	}
-	return binary.BigEndian.Uint64(hash.Sum(nil)), trackNetworks
+	sum := hash.Sum(nil)
+	fingerprint = binary.BigEndian.Uint64(sum)
+	userKey = fingerprint
+	if trackNetworks && ip.IsValid() {
+		// Mix both IP halves with unused digest bytes for a stable, IP-specific bucket across cache reloads.
+		addr := ip.As16()
+		hi, lo := bits.Mul64(
+			binary.BigEndian.Uint64(addr[:8])^binary.BigEndian.Uint64(sum[8:16]),
+			binary.BigEndian.Uint64(addr[8:])^binary.BigEndian.Uint64(sum[16:24]),
+		)
+		userKey = hi ^ lo
+	}
+	return fingerprint, userKey, trackNetworks
 }
 
 func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, rulesPair *rules.RulesPair, ri *rules.RequestInfo) (puzzle.Puzzle, *dbgen.Property, error) {
@@ -559,7 +574,7 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 		return stubPuzzle, nil, nil
 	}
 
-	fingerprint, trackNetworks := v.requestFingerprint(r, contextIP)
+	fingerprint, userKey, trackNetworks := v.requestFingerprint(r, contextIP)
 	tnow := time.Now()
 
 	var difficultyProperty difficulty.Property = difficulty.NewDBProperty(property)
@@ -568,7 +583,8 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 	}
 
 	traffic := v.PropertyStats.Snapshot(property.ID, tnow)
-	puzzleDifficulty, _, err := levels.DifficultyEx(ctx, fingerprint, difficultyProperty, tnow, traffic)
+	breakdown, _, err := levels.DifficultyEx(ctx, fingerprint, userKey, difficultyProperty, tnow, traffic)
+	puzzleDifficulty := breakdown.Total()
 	// Solver capability is independent of the supported puzzle wire format.
 	captchaVersion := r.Header.Get(common.HeaderCaptchaVersion)
 	challenge, wireDifficulty, fallback, challengeErr := selectPropertyChallenge(property.Challenge, puzzleDifficulty, captchaVersion, v.argon2IDEnabled())
@@ -593,7 +609,7 @@ func (v *Verifier) PuzzleForRequest(r *http.Request, levels *difficulty.Levels, 
 	}
 
 	accessRecord := v.createPuzzleAccess(difficultyProperty, fingerprint, result, tnow, ri)
-	accessRecord.Difficulty = puzzleDifficulty
+	accessRecord.Difficulty = breakdown
 	accessRecord.TrackNetwork = trackNetworks
 	if accessErr := levels.RecordAccess(ctx, accessRecord); err == nil {
 		err = accessErr
