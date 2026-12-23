@@ -1,7 +1,6 @@
 package leakybucket
 
 import (
-	"math"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -18,8 +17,8 @@ func TestCircularBucketManagerCalculatesRateAcrossRetainedIntervals(t *testing.T
 	manager.RecordPuzzles(42, 3, t0.Add(interval))
 	manager.RecordVerifications(42, 1, t0.Add(interval))
 
-	if rate := manager.VerificationRate(42, t0.Add(interval)); rate != 3.0 {
-		t.Errorf("Verification rate = %v, want 3", rate)
+	if rate := manager.VerificationRate(42, t0.Add(interval)); rate != 19.0/13 {
+		t.Errorf("Verification rate = %v, want 19/13", rate)
 	}
 }
 
@@ -52,29 +51,28 @@ func TestPropertyTrafficSnapshot(t *testing.T) {
 	check(0, 0, 1)
 	m.RecordPuzzles(42, 600, t0)
 	m.RecordVerifications(42, 300, t0)
-	check(window, 2, 2)
+	check(window, 2, 610.0/310)
 	m.RecordPuzzles(42, 150, t0.Add(window))
-	check(window+window/2, 1.5, 2.5) // weight old puzzles only for RPS
+	check(window+window/2, 1.5, 760.0/310) // weight old puzzles only for RPS
 	check(3*window, 0, 1)
 }
 
-func TestCircularBucketManagerDefersSparseOneSidedRates(t *testing.T) {
+func TestCircularBucketManagerSmoothsOneSidedRates(t *testing.T) {
 	interval := 5 * time.Minute
 	t0 := time.Date(2026, time.September, 17, 12, 0, 0, 0, time.UTC)
 	manager := NewCircularBucketManager(interval)
 
-	manager.RecordPuzzles(1, 1, t0)
-	if rate := manager.VerificationRate(1, t0); rate != 1.0 {
-		t.Errorf("Sparse puzzle-only verification rate = %v, want neutral rate", rate)
-	}
-	manager.RecordPuzzles(1, 9, t0)
-	if rate := manager.VerificationRate(1, t0); !math.IsInf(rate, 1) {
-		t.Errorf("Sampled puzzle-only verification rate = %v, want +Inf", rate)
+	for count, want := range map[uint32]float64{1: 1.1, 9: 1.9, 10: 2, 11: 2.1, 70: 8, 100: 11} {
+		id := int32(count)
+		manager.RecordPuzzles(id, count, t0)
+		if rate := manager.VerificationRate(id, t0); rate != want {
+			t.Errorf("%d puzzles without verification: rate = %v, want %v", count, rate, want)
+		}
 	}
 
 	manager.RecordVerifications(2, 10, t0)
-	if rate := manager.VerificationRate(2, t0); rate != 0.0 {
-		t.Errorf("Verification-only rate = %v, want 0", rate)
+	if rate := manager.VerificationRate(2, t0); rate != 0.5 {
+		t.Errorf("Verification-only rate = %v, want 0.5", rate)
 	}
 }
 
@@ -116,16 +114,16 @@ func TestCircularBucketManagerExpiresAfterLastAccess(t *testing.T) {
 	t0 := time.Date(2026, time.September, 17, 12, 0, 0, 0, time.UTC)
 	clock := newCircularManagerClock()
 	manager := newCircularBucketManager(interval, 8, clock)
-	manager.RecordPuzzles(42, minimumVerificationRateSamples, t0)
+	manager.RecordPuzzles(42, 10, t0)
 
 	clock.Advance(interval - time.Second)
-	if rate := manager.VerificationRate(42, t0); !math.IsInf(rate, 1) {
-		t.Fatalf("Rate before expiry = %v, want +Inf", rate)
+	if rate := manager.VerificationRate(42, t0); rate != 2 {
+		t.Fatalf("Rate before expiry = %v, want 2", rate)
 	}
 
 	clock.Advance(interval - time.Second)
-	if rate := manager.VerificationRate(42, t0); !math.IsInf(rate, 1) {
-		t.Fatalf("Rate before extended expiry = %v, want +Inf", rate)
+	if rate := manager.VerificationRate(42, t0); rate != 2 {
+		t.Fatalf("Rate before extended expiry = %v, want 2", rate)
 	}
 
 	clock.Advance(interval + time.Second)

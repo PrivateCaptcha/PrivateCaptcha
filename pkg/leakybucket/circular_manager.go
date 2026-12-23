@@ -6,10 +6,7 @@ import (
 	"github.com/maypok86/otter/v2"
 )
 
-const (
-	maxCircularBuckets             = 100_000
-	minimumVerificationRateSamples = 10
-)
+const maxCircularBuckets = 100_000
 
 type CircularBucketManager struct {
 	buckets  *otter.Cache[int32, *CircularBucket]

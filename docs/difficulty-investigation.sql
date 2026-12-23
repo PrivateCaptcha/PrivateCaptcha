@@ -1,7 +1,7 @@
 -- Replace 12345 with the property ID. Times are UTC. Daily and snapshot rows are context, not hourly attribution.
 -- Requires migration 25. Base includes rules, property includes verification imbalance, user includes amplification.
 -- Difficulty is the sum of the four unrounded averages. Buckets without measurements show NULL.
--- Hour: approximate VerificationRateDeviation using hourly totals instead of two live 5-minute buckets.
+-- Hour: req/try is raw. dev applies +10 smoothing to hourly totals instead of each server's two live 5-minute buckets.
 -- Rules: only the last recorded positive ID per request. Both built-in detection rules use ID 0.
 -- Expires: property totals by expiration date. UA flags count Bot devices or an empty OS, not confirmed rule hits.
 -- FP now: top 10 fingerprints by share of the property's retained, unfinalized puzzles with a fingerprint.
@@ -40,7 +40,8 @@ WITH
     hourly AS
     (
         SELECT ts, n, base, prop, usr, hist, attempts, failed - excluded AS eligible_failed, excluded,
-               if(n + attempts < 10, 0., least(8., greatest(n / attempts, attempts / n)) - 1) AS dev
+               (n + 10.) / (attempts + 10.) AS smoothed_ratio,
+               least(8., greatest(smoothed_ratio, 1. / smoothed_ratio)) - 1 AS dev
         FROM hours
         LEFT JOIN requests USING (ts)
         LEFT JOIN verifies USING (ts)
@@ -133,7 +134,7 @@ FROM
            multiIf(n = 0, format('No request bucket; attempts={}', attempts),
                    ts < t - INTERVAL 24 HOUR AND attempts + excluded = 0, 'Verification bucket possibly expired',
                    format('attempts={} failed={} excluded={} req/try={} dev~{}',
-                          attempts, eligible_failed, excluded, round(n / attempts, 2), round(dev, 2))) AS details
+                           attempts, eligible_failed, excluded, if(attempts = 0, 'n/a', toString(round(n / attempts, 2))), round(dev, 2))) AS details
     FROM hourly
     UNION ALL
     SELECT 2, '5m', formatDateTime(timestamp, '%F %H:%i', 'UTC'), sum(count),

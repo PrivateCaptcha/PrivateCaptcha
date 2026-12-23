@@ -220,8 +220,8 @@ func TestPuzzleForRequestUsesPropertyVerificationRate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if algorithm.traffic.VerificationRate != 3 || algorithm.traffic.RecentPuzzleRPS <= 0 {
-		t.Errorf("Traffic passed to difficulty algorithm = %+v, want ratio 3 and positive puzzle rate", algorithm.traffic)
+	if algorithm.traffic.VerificationRate != 19.0/13 || algorithm.traffic.RecentPuzzleRPS <= 0 {
+		t.Errorf("Traffic passed to difficulty algorithm = %+v, want ratio 19/13 and positive puzzle rate", algorithm.traffic)
 	}
 }
 
@@ -232,8 +232,8 @@ func TestVerifierRecordsPropertyStats(t *testing.T) {
 	for range 10 {
 		verifier.recordPuzzleStats(&dbgen.Property{ID: 42}, tnow)
 	}
-	if rate := verifier.PropertyStats.VerificationRate(42, tnow); !math.IsInf(rate, 1) {
-		t.Fatalf("Recorded puzzle-only verification rate = %v, want +Inf", rate)
+	if rate := verifier.PropertyStats.VerificationRate(42, tnow); rate != 2 {
+		t.Fatalf("Recorded puzzle-only verification rate = %v, want 2", rate)
 	}
 
 	for range 10 {
