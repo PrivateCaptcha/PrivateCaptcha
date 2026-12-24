@@ -11,7 +11,7 @@
   "prConcurrentLimit": 5,
   "automerge": false,
   "automergeType": "pr",
-  "platformAutomerge": false,
+  "platformAutomerge": true,
   "ignoreTests": false,
   "internalChecksAsSuccess": false,
   "packageRules": [
