@@ -971,7 +971,9 @@ func TestMemoryTimeSeriesVerifyLogsAndStatsByPeriod(t *testing.T) {
 	ts.WriteAccessLogBatch(ctx, accessRecords)
 
 	verifyRecords := []*common.VerifyRecord{
+		{OrgID: 1, PropertyID: 1, Timestamp: now.Add(-30 * time.Minute), Status: 0},
 		{OrgID: 1, PropertyID: 1, Timestamp: now.Add(-30 * time.Minute), Status: 1},
+		{OrgID: 1, PropertyID: 1, Timestamp: now.Add(-30 * time.Minute), Status: 5},
 	}
 	ts.WriteVerifyLogBatch(ctx, verifyRecords)
 
@@ -982,9 +984,11 @@ func TestMemoryTimeSeriesVerifyLogsAndStatsByPeriod(t *testing.T) {
 
 	totalReq := 0
 	totalVer := 0
+	totalFailed := 0
 	for _, s := range stats {
 		totalReq += s.RequestsCount
 		totalVer += s.VerifiesCount
+		totalFailed += s.FailedVerifiesCount
 	}
 
 	if totalReq != 2 {
@@ -992,6 +996,9 @@ func TestMemoryTimeSeriesVerifyLogsAndStatsByPeriod(t *testing.T) {
 	}
 	if totalVer != 1 {
 		t.Errorf("RetrievePropertyStatsByPeriod(Today) verifies = %d, want 1", totalVer)
+	}
+	if totalFailed != 2 {
+		t.Errorf("RetrievePropertyStatsByPeriod(Today) failed = %d, want 2", totalFailed)
 	}
 }
 

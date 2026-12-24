@@ -901,8 +901,9 @@ func TestRenderHTML(t *testing.T) {
 				Property: stubProperty("Foo", "123"),
 				Org:      stubOrg("123"),
 			},
-			selector: `section[aria-labelledby="requester-heading"] .pc-stat-card dt, section[aria-labelledby="requester-heading"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
-			matches: []string{"Unique Clients (combinations of OS, browser, and major version)", "Unique Networks (distinct IPv4 /16 and IPv6 /32 prefixes)",
+			selector: `ul[aria-label="Captcha requests legend"] li, section[aria-labelledby="requester-heading"] .pc-stat-card dt, section[aria-labelledby="requester-heading"] section[data-stats-url="/org/123/property/1/uastats"] h3`,
+			matches: []string{"Puzzles", "Successful verifications", "Failed verifications",
+				"Unique Clients (combinations of OS, browser, and major version)", "Unique Networks (distinct IPv4 /16 and IPv6 /32 prefixes)",
 				"Browsers", "Operating systems", "Devices"},
 		},
 		{

@@ -708,7 +708,12 @@ func (m *MemoryTimeSeries) RetrievePropertyStatsByPeriod(ctx context.Context, or
 
 	for _, log := range m.verifyLogs {
 		if log.OrgID == orgID && log.PropertyID == propertyID && !log.Timestamp.Before(from) {
-			getStat(log.Timestamp).VerifiesCount++
+			stat := getStat(log.Timestamp)
+			if log.Status == 0 {
+				stat.VerifiesCount++
+			} else {
+				stat.FailedVerifiesCount++
+			}
 		}
 	}
 

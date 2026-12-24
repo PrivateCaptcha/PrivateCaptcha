@@ -29,9 +29,10 @@ func (tp TimePeriod) String() string {
 }
 
 type TimePeriodStat struct {
-	Timestamp     time.Time
-	RequestsCount int
-	VerifiesCount int
+	Timestamp           time.Time
+	RequestsCount       int
+	VerifiesCount       int
+	FailedVerifiesCount int
 }
 
 type UserAgentCount struct {
