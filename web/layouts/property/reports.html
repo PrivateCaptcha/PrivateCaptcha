@@ -43,6 +43,11 @@
                 data-stats-url="{{ partsURL .Const.OrgEndpoint .Params.Property.OrgID .Const.PropertyEndpoint .Params.Property.ID .Const.Stats }}"></div>
             <div x-cloak x-show="isLoading">{{template "property-stats-spinner" "property-spinner"}}</div>
         </div>
+        <ul aria-label="Captcha requests legend" x-cloak x-show="hasChartData" class="flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-pc-grey-800">
+            <li class="flex items-center gap-2"><span aria-hidden="true" class="size-3 rounded-full bg-pc-blue-500"></span>Puzzles</li>
+            <li class="flex items-center gap-2"><span aria-hidden="true" class="size-3 rounded-full bg-pc-green"></span>Successful verifications</li>
+            <li class="flex items-center gap-2"><span aria-hidden="true" class="size-3 rounded-full bg-pc-coral"></span>Failed verifications</li>
+        </ul>
     </div>
 </div>
 

@@ -676,7 +676,7 @@ func (s *Server) propertyStatsScope(w http.ResponseWriter, r *http.Request) (*db
 
 func hasPropertyStatsData(stats []*common.TimePeriodStat) bool {
 	return slices.ContainsFunc(stats, func(st *common.TimePeriodStat) bool {
-		return st.RequestsCount > 0 || st.VerifiesCount > 0
+		return st.RequestsCount > 0 || st.VerifiesCount > 0 || st.FailedVerifiesCount > 0
 	})
 }
 
@@ -686,25 +686,35 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	requested := []*PropertyStatsPoint{}
-	verified := []*PropertyStatsPoint{}
-
-	if stats, err := s.TimeSeries.RetrievePropertyStatsByPeriod(ctx, property.OrgID.Int32, property.ID, period); err == nil {
-		if hasPropertyStatsData(stats) {
-			for _, st := range stats {
-				requested = append(requested, &PropertyStatsPoint{Date: st.Timestamp.Unix(), Value: st.RequestsCount})
-				verified = append(verified, &PropertyStatsPoint{Date: st.Timestamp.Unix(), Value: st.VerifiesCount})
-			}
-		}
-	} else {
+	stats, err := s.TimeSeries.RetrievePropertyStatsByPeriod(ctx, property.OrgID.Int32, property.ID, period)
+	if err != nil {
 		slog.ErrorContext(ctx, "Failed to retrieve property stats", common.ErrAttr(err))
 		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
 		return
 	}
 
+	if !hasPropertyStatsData(stats) {
+		stats = nil
+	}
 	response := PropertyStatsResponse{
-		Requested: requested,
-		Verified:  verified,
+		Requested: make([]*PropertyStatsPoint, len(stats)),
+		Verified:  make([]*PropertyStatsPoint, len(stats)),
+		Failed:    make([]*PropertyStatsPoint, len(stats)),
+	}
+	for i, st := range stats {
+		date := st.Timestamp.Unix()
+		response.Requested[i] = &PropertyStatsPoint{
+			Date:  date,
+			Value: st.RequestsCount,
+		}
+		response.Verified[i] = &PropertyStatsPoint{
+			Date:  date,
+			Value: st.VerifiesCount,
+		}
+		response.Failed[i] = &PropertyStatsPoint{
+			Date:  date,
+			Value: st.FailedVerifiesCount,
+		}
 	}
 
 	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)

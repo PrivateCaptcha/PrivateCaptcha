@@ -81,7 +81,8 @@ ORDER BY agg_time
 verifies AS (
 SELECT
 toDateTime({{.TimeFuncVerifies}}) AS agg_time,
-sum(success_count) AS count
+sum(success_count) AS verified,
+sum(failure_count) AS failed
 FROM {{.VerifiesTable}} FINAL
 WHERE org_id = {org_id:UInt32} AND property_id = {property_id:UInt32} AND timestamp >= {timestamp:DateTime}
 GROUP BY agg_time
@@ -90,12 +91,13 @@ ORDER BY agg_time
 SELECT
 agg_time,
 sum(requests_count) AS requests_count,
-sum(verifies_count) AS verifies_count
+sum(verifies_count) AS verifies_count,
+sum(failed_count) AS failed_count
 FROM
 (
-SELECT agg_time, count AS requests_count, toUInt64(0) AS verifies_count FROM requests
+SELECT agg_time, count AS requests_count, toUInt64(0) AS verifies_count, toUInt64(0) AS failed_count FROM requests
 UNION ALL
-SELECT agg_time, toUInt64(0) AS requests_count, count AS verifies_count FROM verifies
+SELECT agg_time, toUInt64(0) AS requests_count, verified AS verifies_count, failed AS failed_count FROM verifies
 )
 GROUP BY agg_time
 ORDER BY agg_time WITH FILL FROM toDateTime({{.FillFrom}}) TO now() STEP {{.Interval}}
@@ -1266,7 +1268,7 @@ func (ts *TimeSeriesDB) RetrievePropertyStatsByPeriod(ctx context.Context, orgID
 
 	for rows.Next() {
 		bc := &common.TimePeriodStat{}
-		if err := rows.Scan(&bc.Timestamp, &bc.RequestsCount, &bc.VerifiesCount); err != nil {
+		if err := rows.Scan(&bc.Timestamp, &bc.RequestsCount, &bc.VerifiesCount, &bc.FailedVerifiesCount); err != nil {
 			slog.ErrorContext(ctx, "Failed to read row from property stats query", common.ErrAttr(err))
 			return nil, err
 		}

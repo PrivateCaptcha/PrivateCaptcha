@@ -212,6 +212,7 @@ func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
 		common.SendJSONResponse(r.Context(), w, &portal.PropertyStatsResponse{
 			Requested: []*portal.PropertyStatsPoint{},
 			Verified:  []*portal.PropertyStatsPoint{},
+			Failed:    []*portal.PropertyStatsPoint{},
 		})
 		return
 	}
@@ -228,6 +229,7 @@ func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	requested := make([]*portal.PropertyStatsPoint, 0, points)
 	verified := make([]*portal.PropertyStatsPoint, 0, points)
+	failed := make([]*portal.PropertyStatsPoint, 0, points)
 	// Shuffle the counts so the chart varies while its total still matches the user-agent breakdown.
 	for i, sample := range randv2.Perm(points) {
 		date := timestamp(points - 1 - i).Unix()
@@ -241,11 +243,16 @@ func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
 			Date:  date,
 			Value: count * verifyPercent / 100,
 		})
+		failed = append(failed, &portal.PropertyStatsPoint{
+			Date:  date,
+			Value: count * randv2.IntN(11) / 100,
+		})
 	}
 
 	common.SendJSONResponse(r.Context(), w, &portal.PropertyStatsResponse{
 		Requested: requested,
 		Verified:  verified,
+		Failed:    failed,
 	})
 }
 

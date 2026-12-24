@@ -927,6 +927,12 @@ func TestRetrievePropertiesSorted(t *testing.T) {
 	}
 }
 
+func TestPropertyStatsWithOnlyFailures(t *testing.T) {
+	if !hasPropertyStatsData([]*common.TimePeriodStat{{FailedVerifiesCount: 1}}) {
+		t.Fatal("a period with only failed verifications should show chart data")
+	}
+}
+
 func TestGetPropertyStats(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test")
@@ -997,6 +1003,24 @@ func TestGetPropertyStats(t *testing.T) {
 			Timestamp:  verifyOnlyTime,
 			Status:     int8(puzzle.VerifyNoError),
 		},
+		{
+			UserID:     user.ID,
+			OrgID:      org.ID,
+			PropertyID: property.ID,
+			PuzzleID:   4,
+			Timestamp:  verifyOnlyTime,
+			Status:     int8(puzzle.InvalidSolutionError),
+			UserAgent:  "go",
+		},
+		{
+			UserID:     user.ID,
+			OrgID:      org.ID,
+			PropertyID: property.ID,
+			PuzzleID:   5,
+			Timestamp:  verifyOnlyTime,
+			Status:     int8(puzzle.PuzzleExpiredError),
+			UserAgent:  "php",
+		},
 	}
 
 	if err := timeSeries.WriteVerifyLogBatch(ctx, verifyRecords); err != nil {
@@ -1036,6 +1060,7 @@ func TestGetPropertyStats(t *testing.T) {
 			var stats struct {
 				Requested []*PropertyStatsPoint
 				Verified  []*PropertyStatsPoint
+				Failed    []*PropertyStatsPoint
 				UserAgent json.RawMessage
 			}
 			if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
@@ -1050,18 +1075,19 @@ func TestGetPropertyStats(t *testing.T) {
 				t.Errorf("Expected requested data but got none for %s period", p.endpoint)
 			}
 
-			if len(stats.Verified) == 0 {
-				t.Errorf("Expected verified data but got none for %s period", p.endpoint)
+			if len(stats.Verified) != len(stats.Requested) || len(stats.Failed) != len(stats.Requested) {
+				t.Fatalf("mismatched bucket counts: requested %d, verified %d, failed %d",
+					len(stats.Requested), len(stats.Verified), len(stats.Failed))
 			}
 
-			totalRequested := 0
-			for _, pt := range stats.Requested {
+			var totalRequested, totalVerified, totalFailed int
+			for i, pt := range stats.Requested {
+				if stats.Verified[i].Date != pt.Date || stats.Failed[i].Date != pt.Date {
+					t.Fatalf("misaligned verification timestamps at bucket %d", i)
+				}
 				totalRequested += pt.Value
-			}
-
-			totalVerified := 0
-			for _, pt := range stats.Verified {
-				totalVerified += pt.Value
+				totalVerified += stats.Verified[i].Value
+				totalFailed += stats.Failed[i].Value
 			}
 
 			if totalRequested != 2 {
@@ -1072,22 +1098,19 @@ func TestGetPropertyStats(t *testing.T) {
 				t.Errorf("Expected 3 total verified for %s period, got %d", p.endpoint, totalVerified)
 			}
 
+			if totalFailed != 2 {
+				t.Errorf("Expected 2 total failed for %s period, got %d", p.endpoint, totalFailed)
+			}
+
 			if p.period == common.TimePeriodToday {
 				verifyOnlyBucket := verifyOnlyTime.Truncate(time.Hour).Unix()
-				requestedByDate := make(map[int64]int, len(stats.Requested))
-				verifiedByDate := make(map[int64]int, len(stats.Verified))
-				for _, pt := range stats.Requested {
-					requestedByDate[pt.Date] = pt.Value
+				i := slices.IndexFunc(stats.Requested, func(pt *PropertyStatsPoint) bool { return pt.Date == verifyOnlyBucket })
+				if i < 0 {
+					t.Fatal("missing verify-only bucket")
 				}
-				for _, pt := range stats.Verified {
-					verifiedByDate[pt.Date] = pt.Value
-				}
-
-				if requested, ok := requestedByDate[verifyOnlyBucket]; !ok || requested != 0 {
-					t.Errorf("Expected 0 requested in verify-only bucket, got %d (present: %v)", requested, ok)
-				}
-				if verified, ok := verifiedByDate[verifyOnlyBucket]; !ok || verified != 1 {
-					t.Errorf("Expected 1 verified in verify-only bucket, got %d (present: %v)", verified, ok)
+				if stats.Requested[i].Value != 0 || stats.Verified[i].Value != 1 || stats.Failed[i].Value != 2 {
+					t.Errorf("verify-only bucket: got %d requested, %d verified, %d failed, want 0, 1, 2",
+						stats.Requested[i].Value, stats.Verified[i].Value, stats.Failed[i].Value)
 				}
 			}
 
@@ -1366,7 +1389,7 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 
 		var main PropertyStatsResponse
 		get(common.StatsEndpoint, &main)
-		if len(main.Requested) != 0 || len(main.Verified) != 0 {
+		if len(main.Requested) != 0 || len(main.Verified) != 0 || len(main.Failed) != 0 {
 			t.Fatalf("expected an empty main chart, got %+v", main)
 		}
 		get(common.UserAgentStatsEndpoint, &breakdown)

@@ -12,6 +12,7 @@ type PropertyStatsPoint struct {
 type PropertyStatsResponse struct {
 	Requested []*PropertyStatsPoint `json:"requested"`
 	Verified  []*PropertyStatsPoint `json:"verified"`
+	Failed    []*PropertyStatsPoint `json:"failed"`
 }
 
 //easyjson:json
