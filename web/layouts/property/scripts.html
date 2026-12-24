@@ -215,7 +215,7 @@
                     .attr('height', row => height - y(row[key]))
                     .append('title').text(row => row[key]);
             };
-            drawBars('requested', 'fill-pc-blue-500', -barWidth - gap / 2);
+            drawBars('requested', 'fill-pc-blue-300', -barWidth - gap / 2);
             drawBars('verified', 'fill-pc-green', gap / 2);
             drawBars('failed', 'fill-pc-coral', gap / 2, row => row.verified);
         };
