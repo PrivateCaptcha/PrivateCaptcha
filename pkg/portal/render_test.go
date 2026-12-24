@@ -912,8 +912,11 @@ func TestRenderHTML(t *testing.T) {
 				Property: stubProperty("Foo", "123"),
 				Org:      stubOrg("123"),
 			},
-			selector: `[aria-controls="report-period-options"] span[x-text], #report-period-options legend, .pc-period-filter, #requester-heading, [data-stats-url="/org/123/property/1/reqstats"] table[aria-labelledby="requester-heading"] thead th`,
-			matches:  []string{"24 Hours", "Report period", "Requesters", "Requester", "Issued", "Verified", "Failed", "Verification rate"},
+			selector: `[aria-controls="report-period-options"] span[x-text], #report-period-options legend, .pc-period-filter, #requester-heading,
+				[data-stats-url="/org/123/property/1/reqstats"] table[aria-label="User-Agent"]:has(template[x-for="row in userAgents"]) thead th,
+				[data-stats-url="/org/123/property/1/reqstats"] table[aria-label="Network"]:has(template[x-for="row in networks"]) thead th`,
+			matches: []string{"24 Hours", "Report period", "Requesters",
+				"User-Agent", "Puzzles", "Verification Rate", "Network", "Puzzles", "Verification Rate"},
 		},
 		{
 			path:     []string{common.OrgEndpoint, "123", common.PropertyEndpoint, "456", common.IntegrationsEndpoint, "snippet-controls"},

@@ -330,9 +330,8 @@
             rows: [],
             isLoading: false,
             error: false,
-            get hasIssued() { return this.rows.some(row => row.issued != null); },
-            get hasVerified() { return this.rows.some(row => row.verified != null); },
-            get hasFailed() { return this.rows.some(row => row.failed != null); },
+            get userAgents() { return this.rows.filter(row => !row.network); },
+            get networks() { return this.rows.filter(row => row.network); },
             requestShare(row) {
                 if (row.requestShare == null) return '';
                 return row.requestShare < 0.0001 ? '<' + percent(0.0001) : percent(row.requestShare);
