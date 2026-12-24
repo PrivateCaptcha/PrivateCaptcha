@@ -4,7 +4,6 @@ package portal
 
 import (
 	json "encoding/json"
-
 	common "github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	easyjson "github.com/mailru/easyjson"
 	jlexer "github.com/mailru/easyjson/jlexer"
@@ -953,12 +952,6 @@ func easyjson6ff3ac1dDecodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(in *j
 			} else {
 				out.Verified = uint64(in.Uint64())
 			}
-		case "failed":
-			if in.IsNull() {
-				in.Skip()
-			} else {
-				out.Failed = uint64(in.Uint64())
-			}
 		case "requestShare":
 			if in.IsNull() {
 				in.Skip()
@@ -1029,11 +1022,6 @@ func easyjson6ff3ac1dEncodeGithubComPrivateCaptchaPrivateCaptchaPkgCommon1(out *
 		const prefix string = ",\"verified\":"
 		out.RawString(prefix)
 		out.Uint64(uint64(in.Verified))
-	}
-	{
-		const prefix string = ",\"failed\":"
-		out.RawString(prefix)
-		out.Uint64(uint64(in.Failed))
 	}
 	{
 		const prefix string = ",\"requestShare\":"

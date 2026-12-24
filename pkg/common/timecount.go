@@ -53,7 +53,6 @@ type RequesterStat struct {
 	Network      string  `json:"network,omitempty"`
 	Issued       uint64  `json:"issued"`
 	Verified     uint64  `json:"verified"`
-	Failed       uint64  `json:"failed"`
 	RequestShare float64 `json:"requestShare"`
 	GroupCount   uint64  `json:"-"`
 }

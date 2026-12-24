@@ -105,7 +105,7 @@ func requesterClientKey(record *common.AccessRecord) requesterKey {
 
 type requesterGroups map[requesterKey]*common.RequesterStat
 
-func (groups requesterGroups) add(key requesterKey, attempted, verified bool) {
+func (groups requesterGroups) add(key requesterKey, verified bool) {
 	row := groups[key]
 	if row == nil {
 		row = &common.RequesterStat{
@@ -119,8 +119,6 @@ func (groups requesterGroups) add(key requesterKey, attempted, verified bool) {
 	row.Issued++
 	if verified {
 		row.Verified++
-	} else if attempted {
-		row.Failed++
 	}
 }
 
@@ -145,15 +143,14 @@ func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, u
 	}
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	outcomes := make(map[puzzle]bool)
+	verified := make(map[puzzle]bool)
 	for _, v := range m.verifyLogs {
-		if inScope(v.UserID, v.OrgID, v.PropertyID, v.ExpiresAt) {
-			key := puzzleKey(v.PuzzleID, v.ExpiresAt)
-			outcomes[key] = outcomes[key] || v.Status == 0
+		if v.Status == 0 && inScope(v.UserID, v.OrgID, v.PropertyID, v.ExpiresAt) {
+			verified[puzzleKey(v.PuzzleID, v.ExpiresAt)] = true
 		}
 	}
 	seen := make(map[puzzle]bool)
-	agents, networks := make(requesterGroups), make(requesterGroups)
+	clients, networks := make(requesterGroups), make(requesterGroups)
 	for _, r := range m.accessLogs {
 		if r.PuzzleID == 0 || !inScope(r.UserID, r.OrgID, r.PropertyID, r.ExpiresAt) {
 			continue
@@ -163,8 +160,7 @@ func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, u
 			continue
 		}
 		seen[key] = true
-		verified, attempted := outcomes[key]
-		agents.add(requesterClientKey(r), attempted, verified)
+		clients.add(requesterClientKey(r), verified[key])
 		if r.IPFamily == 4 || r.IPFamily == 6 {
 			shift := 16
 			if r.IPFamily == 4 {
@@ -173,30 +169,15 @@ func (m *MemoryTimeSeries) RetrievePropertyRequesterStats(ctx context.Context, u
 			networks.add(requesterKey{
 				family: r.IPFamily,
 				prefix: r.IPPrefix >> shift,
-			}, attempted, verified)
+			}, verified[key])
 		}
 	}
-	return append(agents.top(len(seen)), networks.top(len(seen))...), nil
+	return append(clients.top(len(seen)), networks.top(len(seen))...), nil
 }
 
 func (groups requesterGroups) top(requests int) []common.RequesterStat {
-	var total common.RequesterStat
-	for _, row := range groups {
-		total.Issued += row.Issued
-		total.Verified += row.Verified
-		total.Failed += row.Failed
-	}
-	// Rank within each category, but display shares of all requests.
-	score := func(row *common.RequesterStat) float64 {
-		return max(
-			float64(row.Issued)/float64(total.Issued),
-			float64(row.Verified)/float64(max(1, total.Verified)),
-			float64(row.Failed)/float64(max(1, total.Failed)),
-		)
-	}
 	keys := slices.SortedFunc(maps.Keys(groups), func(a, b requesterKey) int {
 		return cmp.Or(
-			cmp.Compare(score(groups[b]), score(groups[a])),
 			cmp.Compare(groups[b].Issued, groups[a].Issued),
 			cmp.Compare(a.os, b.os), cmp.Compare(a.browser, b.browser), cmp.Compare(a.major, b.major),
 			cmp.Compare(a.family, b.family), cmp.Compare(a.prefix, b.prefix),

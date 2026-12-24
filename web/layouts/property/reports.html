@@ -23,7 +23,7 @@
         <thead>
             <tr class="border-b border-dashed border-pc-grey-250 bg-pc-blue-50">
                 <th scope="col" class="pc-table-head w-1/2 px-3">{{.Title}}</th>
-                <th scope="col" class="pc-table-head px-3 !text-right">Puzzles</th>
+                <th scope="col" class="pc-table-head px-3 !text-right">Requests</th>
                 <th scope="col" class="pc-table-head px-3 !text-right">Verification Rate</th>
             </tr>
         </thead>
@@ -108,7 +108,7 @@
         <p x-cloak x-show="!isLoading && !rows.length" class="py-4 text-sm text-pc-grey-600"
             x-text="error ? 'Could not load requesters. Select a period to retry.' : 'No requester activity for this period.'"></p>
         <div x-cloak x-show="!isLoading && rows.length" class="grid grid-cols-1 gap-5 sm:grid-cols-2">
-            {{template "property-requester-table" (dict "Title" "User-Agent" "Rows" "userAgents")}}
+            {{template "property-requester-table" (dict "Title" "Client" "Rows" "clients")}}
             {{template "property-requester-table" (dict "Title" "Network" "Rows" "networks")}}
         </div>
     </div>

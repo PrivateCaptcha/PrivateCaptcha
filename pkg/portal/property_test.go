@@ -1416,6 +1416,9 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 		}
 		var data PropertyRequesterStatsResponse
 		if status == http.StatusOK {
+			if strings.Contains(w.Body.String(), `"failed":`) {
+				t.Error("unexpected failed count in requester response")
+			}
 			if err := json.Unmarshal(w.Body.Bytes(), &data); err != nil || data.Requesters == nil {
 				t.Fatalf("invalid requester response: %s (%v)", w.Body, err)
 			}
@@ -1450,13 +1453,23 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 	insert(1, org.ID, property.ID, 121, 6, 0x20010db8abcd, 2, 2, 0)
 	rows := fetch("24h", http.StatusOK, 2, 2)
 	if len(rows) != 4 || rows[0].OS != "Linux" || rows[0].Browser != "Firefox" || rows[0].BrowserMajor != 120 ||
-		rows[0].Issued != 21 || rows[0].Verified != 5 || rows[1].Failed != 2 ||
+		rows[0].Issued != 21 || rows[0].Verified != 5 || rows[1].Issued != 2 || rows[1].Verified != 0 ||
 		rows[0].RequestShare != 21.0/23 || rows[2].RequestShare != 20.0/23 ||
 		rows[2].Network != "192.0.0.0/16" || rows[2].Issued != 20 || rows[3].Network != "2001:db8::/32" {
 		t.Fatalf("unexpected daily requesters: %+v", rows)
 	}
 	if other, err := ts.RetrievePropertyRequesterStats(ctx, user.ID+1, org.ID, property.ID, common.TimePeriodToday); err != nil || len(other) != 0 {
 		t.Fatalf("unexpected requesters for another owner: %+v, %v", other, err)
+	}
+	// The network view can be published before the client view.
+	if _, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_stats_ip_daily
+		(expires_on, user_id, org_id, property_id, ip_family, ip_prefix, issued_puzzles)
+		VALUES (?, ?, ?, ?, 4, 1, 3)`, today.AddDate(0, 0, -1).Format(time.DateOnly), user.ID, org.ID, property.ID+2); err != nil {
+		t.Fatal(err)
+	}
+	partial, err := ts.RetrievePropertyRequesterStats(ctx, user.ID, org.ID, property.ID+2, common.TimePeriodToday)
+	if err != nil || len(partial) != 1 || partial[0].RequestShare != 1 {
+		t.Fatalf("expected a full share for the only published network, got %+v, %v", partial, err)
 	}
 	for i := range 6 {
 		insert(7, org.ID, property.ID, i+1, 4, 0xa0000+i*256, 100, 50, 50)
@@ -1472,9 +1485,15 @@ func TestGetPropertyRequesterStats(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = fetch("7d", http.StatusOK, 8, 8)
-	if len(rows) != 10 || rows[0].BrowserMajor != 121 || rows[0].Failed != 2 || rows[0].RequestShare != 2.0/630 ||
-		rows[1].RequestShare != 100.0/630 || rows[5].Network != "2001:db8::/32" || rows[5].Failed != 2 || rows[6].RequestShare != 100.0/630 {
-		t.Fatalf("unexpected weekly requesters: %+v", rows)
+	if len(rows) != 10 {
+		t.Fatalf("expected both groups of five, got %+v", rows)
+	}
+	for i := range 5 {
+		client, network := rows[i], rows[i+5]
+		if client.BrowserMajor != uint16(i+1) || network.Network != fmt.Sprintf("10.%d.0.0/16", i) ||
+			client.RequestShare != 100.0/630 || network.RequestShare != 100.0/630 {
+			t.Fatalf("unexpected weekly requesters: %+v, %+v", client, network)
+		}
 	}
 	insert(3, org.ID, property.ID, 99, 4, 1, 1000, 0, 0)
 	if err := ts.DropCache(ctx, "property_requester_stats"); err != nil {

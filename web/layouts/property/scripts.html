@@ -330,7 +330,7 @@
             rows: [],
             isLoading: false,
             error: false,
-            get userAgents() { return this.rows.filter(row => !row.network); },
+            get clients() { return this.rows.filter(row => !row.network); },
             get networks() { return this.rows.filter(row => row.network); },
             requestShare(row) {
                 if (row.requestShare == null) return '';

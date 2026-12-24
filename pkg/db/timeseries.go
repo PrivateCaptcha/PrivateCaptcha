@@ -1462,13 +1462,13 @@ func requesterStatsRange(now time.Time, period common.TimePeriod) (time.Time, ti
 // Only user-agent rows include requests without a known network.
 const propertyRequesterStatsQuery = `
 WITH family != 0 AS is_network
-SELECT os, browser, browser_major, family, network, issued, verified, failed,
+SELECT os, browser, browser_major, family, network, issued, verified,
        count() OVER category AS group_count,
        issued / greatest(sumIf(issued, NOT is_network) OVER (), sum(issued) OVER category) AS request_share
 FROM
 (
     SELECT os, browser, browser_major, 0 AS family, 0 AS network,
-           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified, sum(attempted_puzzles) - verified AS failed
+           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified
     FROM privatecaptcha.puzzle_stats_user_agent_daily
     WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
         AND user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
@@ -1477,7 +1477,7 @@ FROM
     UNION ALL
 
     SELECT '', '', 0, ip_family, bitShiftRight(ip_prefix, if(ip_family = 4, 8, 16)) AS network,
-           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified, sum(attempted_puzzles) - verified AS failed
+           sum(issued_puzzles) AS issued, sum(successful_puzzles) AS verified
     FROM privatecaptcha.puzzle_stats_ip_daily
     WHERE expires_on >= {from:Date} AND expires_on < {until:Date}
         AND user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
@@ -1486,11 +1486,7 @@ FROM
 )
 WHERE issued > 0
 WINDOW category AS (PARTITION BY is_network)
-ORDER BY is_network,
-         greatest(issued / sum(issued) OVER category,
-                  verified / greatest(sum(verified) OVER category, 1),
-                  failed / greatest(sum(failed) OVER category, 1)) DESC,
-         issued DESC, os, browser, browser_major, family, network
+ORDER BY is_network, issued DESC, os, browser, browser_major, family, network
 LIMIT 5 BY is_network
 SETTINGS use_query_cache = true, query_cache_tag = 'property_requester_stats'`
 
@@ -1507,7 +1503,7 @@ func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, user
 	key := CacheKey{
 		Prefix:   propertyRequesterStatsCacheKeyPrefix,
 		IntValue: propertyID,
-		StrValue: fmt.Sprintf("v2/%d/%d/%s/%s", userID, orgID, fromDate, untilDate),
+		StrValue: fmt.Sprintf("v3/%d/%d/%s/%s", userID, orgID, fromDate, untilDate),
 	}
 	if ts.Cache != nil {
 		data, err := ts.Cache.Get(ctx, key)
@@ -1534,7 +1530,7 @@ func (ts *TimeSeriesDB) RetrievePropertyRequesterStats(ctx context.Context, user
 		var family uint8
 		var network uint64
 		if err := rows.Scan(&row.OS, &row.Browser, &row.BrowserMajor, &family, &network,
-			&row.Issued, &row.Verified, &row.Failed, &row.GroupCount, &row.RequestShare); err != nil {
+			&row.Issued, &row.Verified, &row.GroupCount, &row.RequestShare); err != nil {
 			slog.ErrorContext(ctx, "Failed to read property requester stats row", "propertyID", propertyID, common.ErrAttr(err))
 			return nil, err
 		}
