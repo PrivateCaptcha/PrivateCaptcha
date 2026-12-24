@@ -288,11 +288,12 @@ func stubPropertyUserAgentStatsHandler(w http.ResponseWriter, r *http.Request) {
 func stubPropertyRequesterStatsHandler(w http.ResponseWriter, r *http.Request) {
 	stats := portal.PropertyRequesterStatsResponse{Requesters: []common.RequesterStat{}}
 	if !previewWithoutData(r) {
-		_, shift := stubPropertyStatsPeriod(r.PathValue(common.ParamPeriod))
+		period := r.PathValue(common.ParamPeriod)
+		_, shift := stubPropertyStatsPeriod(period)
 		stats.UniqueNetworks = 126 + 200*uint64(shift)
 		stats.UniqueClients = 30 + 15*uint64(shift)
 		days := uint64(1)
-		switch r.PathValue(common.ParamPeriod) {
+		switch period {
 		case portal.PeriodEndpointWeek:
 			days = 7
 		case portal.PeriodEndpointMonth:
@@ -300,23 +301,36 @@ func stubPropertyRequesterStatsHandler(w http.ResponseWriter, r *http.Request) {
 		case portal.PeriodEndpointYear:
 			days = 365
 		}
+		counts := func(issued, verified uint64) common.RequesterStat {
+			return common.RequesterStat{
+				Issued:       issued * days,
+				Verified:     verified * days,
+				RequestShare: float64(issued) / 1000,
+			}
+		}
+		client := func(browser string, major uint16, os string, issued, verified uint64) common.RequesterStat {
+			row := counts(issued, verified)
+			row.Browser = browser
+			row.BrowserMajor = major
+			row.OS = os
+			return row
+		}
+		network := func(prefix string, issued, verified uint64) common.RequesterStat {
+			row := counts(issued, verified)
+			row.Network = prefix
+			return row
+		}
 		stats.Requesters = []common.RequesterStat{
-			{
-				Browser:      "Firefox",
-				BrowserMajor: 145,
-				OS:           "Linux",
-				Issued:       320 * days,
-				Verified:     210 * days,
-				Failed:       30 * days,
-				RequestShare: 0.32,
-			},
-			{
-				Network:      "2001:db8::/32",
-				Issued:       125 * days,
-				Verified:     96 * days,
-				Failed:       14 * days,
-				RequestShare: 0.125,
-			},
+			client("Firefox", 145, "Linux", 320, 210),
+			client("Chrome", 143, "Windows", 245, 198),
+			client("Safari", 26, "iOS", 180, 160),
+			client("Chrome", 142, "Android", 95, 78),
+			client("Edge", 143, "Windows", 65, 50),
+			network("2001:db8::/32", 125, 96),
+			network("192.0.0.0/16", 115, 98),
+			network("198.51.0.0/16", 90, 72),
+			network("203.0.0.0/16", 70, 50),
+			network("2001:db9::/32", 45, 28),
 		}
 	}
 	common.SendJSONResponse(r.Context(), w, stats)

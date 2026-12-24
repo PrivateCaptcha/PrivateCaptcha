@@ -17,6 +17,39 @@
 </div>
 {{end}}
 
+{{define "property-requester-table"}}
+<div class="overflow-x-auto [contain:inline-size]" tabindex="0" role="region" aria-label="{{.Title}} statistics">
+    <table class="min-w-full border border-pc-grey-250 text-sm" aria-label="{{.Title}}">
+        <thead>
+            <tr class="border-b border-dashed border-pc-grey-250 bg-pc-blue-50">
+                <th scope="col" class="pc-table-head w-1/2 px-3">{{.Title}}</th>
+                <th scope="col" class="pc-table-head px-3 !text-right">Requests</th>
+                <th scope="col" class="pc-table-head px-3 !text-right">Verification Rate</th>
+            </tr>
+        </thead>
+        <tbody class="pc-table-divide bg-white text-right tabular-nums text-pc-grey-800">
+            <template x-for="row in {{.Rows}}">
+                <tr>
+                    <th scope="row" class="px-3 py-3 text-left font-medium text-pc-grey-950">
+                        <div class="flex justify-between gap-2">
+                            <span x-text="requesterName(row)"></span>
+                            <span x-show="row.requestShare != null" class="font-normal text-pc-grey-800">
+                                <span class="sr-only">Request share: </span><span x-text="requestShare(row)"></span>
+                            </span>
+                        </div>
+                        <div x-show="row.requestShare != null" class="pc-share-bar mt-1 rounded-[1px]" aria-hidden="true">
+                            <span class="min-w-px h-1" :style="{ width: (100 * row.requestShare) + '%' }"></span>
+                        </div>
+                    </th>
+                    <td class="px-3" x-text="row.issued?.toLocaleString()"></td>
+                    <td class="px-3" x-text="verificationRate(row.verified, row.issued)"></td>
+                </tr>
+            </template>
+        </tbody>
+    </table>
+</div>
+{{end}}
+
 <div class="pc-chart-card overflow-hidden mt-12">
     <div class="px-4 py-5 sm:px-6 relative z-0" x-effect="updateChart(reportPeriod, reportController.signal)">
         <h2 class="text-base font-bold text-pc-grey-950">Captcha Requests</h2>
@@ -74,40 +107,9 @@
         <div x-show="isLoading">{{template "property-stats-spinner" "requester-spinner"}}</div>
         <p x-cloak x-show="!isLoading && !rows.length" class="py-4 text-sm text-pc-grey-600"
             x-text="error ? 'Could not load requesters. Select a period to retry.' : 'No requester activity for this period.'"></p>
-        <div x-cloak x-show="!isLoading && rows.length" class="overflow-x-auto [contain:inline-size]" tabindex="0"
-            role="region" aria-label="Requester statistics">
-            <table class="min-w-full whitespace-nowrap border border-pc-grey-250 text-sm" aria-labelledby="requester-heading">
-                <thead>
-                    <tr class="border-b border-dashed border-pc-grey-250 bg-pc-blue-50">
-                        <th scope="col" class="pc-table-head px-3">Requester</th>
-                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasIssued">Issued</th>
-                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasVerified">Verified</th>
-                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasFailed">Failed</th>
-                        <th scope="col" class="pc-table-head w-[15%] px-3 !text-right" x-show="hasIssued && hasVerified">Verification rate</th>
-                    </tr>
-                </thead>
-                <tbody class="pc-table-divide bg-white text-right tabular-nums text-pc-grey-800">
-                    <template x-for="row in rows">
-                        <tr>
-                            <th scope="row" class="px-3 py-3 text-left font-medium text-pc-grey-950">
-                                <div class="flex justify-between gap-4">
-                                    <span x-text="requesterName(row)"></span>
-                                    <span x-show="row.requestShare != null" class="font-normal text-pc-grey-800">
-                                        <span class="sr-only">Request share: </span><span x-text="requestShare(row)"></span>
-                                    </span>
-                                </div>
-                                <div x-show="row.requestShare != null" class="pc-share-bar mt-1 rounded-[1px]" aria-hidden="true">
-                                    <span class="min-w-px h-1" :style="{ width: (100 * row.requestShare) + '%' }"></span>
-                                </div>
-                            </th>
-                            <td class="px-3" x-show="hasIssued" x-text="row.issued?.toLocaleString()"></td>
-                            <td class="px-3" x-show="hasVerified" x-text="row.verified?.toLocaleString()"></td>
-                            <td class="px-3" x-show="hasFailed" x-text="row.failed?.toLocaleString()"></td>
-                            <td class="px-3" x-show="hasIssued && hasVerified" x-text="verificationRate(row.verified, row.issued)"></td>
-                        </tr>
-                    </template>
-                </tbody>
-            </table>
+        <div x-cloak x-show="!isLoading && rows.length" class="grid grid-cols-1 gap-5 sm:grid-cols-2">
+            {{template "property-requester-table" (dict "Title" "Client" "Rows" "clients")}}
+            {{template "property-requester-table" (dict "Title" "Network" "Rows" "networks")}}
         </div>
     </div>
 </section>

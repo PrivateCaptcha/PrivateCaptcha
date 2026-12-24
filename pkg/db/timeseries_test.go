@@ -77,7 +77,7 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 		UserID:     5,
 		OrgID:      10,
 		PropertyID: 20,
-		PuzzleID:   9,
+		PuzzleID:   1,
 		ExpiresAt:  yesterday,
 		Status:     1,
 	}}); err != nil {
@@ -87,9 +87,8 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(rows) != 6 || rows[0].BrowserMajor != 8 || rows[0].RequestShare != 1.0/9 ||
-		rows[1].BrowserMajor != 9 || rows[1].Failed != 1 || rows[2].BrowserMajor != 1 {
-		t.Fatalf("expected the verified and failed puzzles to lead the top five versions, got %+v", rows)
+	if len(rows) != 6 || rows[0].BrowserMajor != 1 || rows[0].Verified != 0 || rows[0].RequestShare != 1.0/9 || rows[4].BrowserMajor != 5 {
+		t.Fatalf("expected tied clients in version order regardless of verification outcome, got %+v", rows)
 	}
 	network := rows[5]
 	if rows[0].GroupCount != 9 || network.GroupCount != 1 {
@@ -99,7 +98,7 @@ func TestMemoryPropertyRequesterStats(t *testing.T) {
 	if err != nil || breakdown.UniqueClients != 9 {
 		t.Errorf("expected 9 clients across all versions, got %+v: %v", breakdown, err)
 	}
-	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.RequestShare != 8.0/9 || network.Verified != 1 || network.Failed != 0 {
+	if network.Network != "2001:db8::/32" || network.Issued != 8 || network.RequestShare != 8.0/9 || network.Verified != 1 {
 		t.Errorf("unexpected network: %+v", network)
 	}
 	if other, err := ts.RetrievePropertyRequesterStats(ctx, 6, 10, 20, common.TimePeriodToday); err != nil || len(other) != 0 {
