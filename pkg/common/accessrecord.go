@@ -68,7 +68,7 @@ type AccessRecord struct {
 	UserID       int32
 	OrgID        int32
 	PropertyID   int32
-	RuleID       int32
+	RuleID       int32 // Last match: negative for system rules, positive for customer rules, zero for no match.
 	Timestamp    time.Time
 	PuzzleID     uint64
 	ExpiresAt    time.Time

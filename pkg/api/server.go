@@ -205,13 +205,19 @@ type ServerConfig struct {
 }
 
 func (s *Server) initSystemRules(ctx context.Context) {
+	// These IDs are persisted in ClickHouse. Never renumber or reuse them.
+	const (
+		systemRuleClientSideDetectionID int32 = -1
+		systemRuleUserAgentBotID        int32 = -2
+	)
+
 	compiler := s.Auth.RulesCompiler
 	if compiler == nil {
 		compiler = rules.NewRulesCompiler(s.Verifier.UAParser)
 	}
 	s.SystemRules = compiler.Compile(ctx, []*dbgen.DifficultyRule{
 		{
-			ID:                0, // Excluded from rule statistics
+			ID:                systemRuleClientSideDetectionID,
 			Name:              "Client-side detection",
 			Enabled:           true,
 			ConditionProperty: dbgen.RuleConditionPropertyClientSideDetection,
@@ -222,7 +228,7 @@ func (s *Server) initSystemRules(ctx context.Context) {
 			Terminal:          false,
 		},
 		{
-			ID:                0, // Excluded from rule statistics
+			ID:                systemRuleUserAgentBotID,
 			Name:              "User-Agent bot detection",
 			Enabled:           true,
 			ConditionProperty: dbgen.RuleConditionPropertyUserAgent,

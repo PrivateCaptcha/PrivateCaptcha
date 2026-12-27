@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -199,7 +200,7 @@ func (ts *TimeSeriesDB) WriteAccessLogBatch(ctx context.Context, records []*comm
 		if expiresAt.IsZero() {
 			expiresAt = time.Unix(0, 0)
 		}
-		_, err = batch.ExecContext(ctx, r.UserID, r.OrgID, r.PropertyID, r.Fingerprint, r.Timestamp.UTC(), r.RuleID,
+		_, err = batch.ExecContext(ctx, r.UserID, r.OrgID, r.PropertyID, r.Fingerprint, r.Timestamp.UTC(), uint32(r.RuleID),
 			r.PuzzleID, expiresAt.UTC(), r.IPFamily, r.IPPrefix, r.Browser, r.BrowserMajor, r.OS, r.Device,
 			r.Difficulty.Base, r.Difficulty.Property, r.Difficulty.User, r.Difficulty.Fingerprint)
 		if err != nil {
@@ -1756,10 +1757,11 @@ func (ts *TimeSeriesDB) RetrievePropertyRuleStatsByPeriod(ctx context.Context, u
 		return stats.Points, nil
 	}
 
-	query := fmt.Sprintf(`SELECT timestamp, rule_id, sum(count) AS count FROM %s
+	// Negative system IDs are stored above MaxInt32. Keep zero for historical customer counts without a rule ID.
+	query := fmt.Sprintf(`SELECT timestamp, toInt32(rule_id), sum(count) AS count FROM %s
 		WHERE user_id = {user_id:UInt32} AND org_id = {org_id:UInt32} AND property_id = {property_id:UInt32}
-			AND timestamp >= {from:DateTime}
-		GROUP BY timestamp, rule_id`, RulesLogsTableName1d)
+			AND timestamp >= {from:DateTime} AND rule_id <= %d
+		GROUP BY timestamp, rule_id`, RulesLogsTableName1d, math.MaxInt32)
 	rows, err := ts.Clickhouse.QueryContext(ctx, query,
 		clickhouse.Named("user_id", strconv.Itoa(int(userID))),
 		clickhouse.Named("org_id", strconv.Itoa(int(orgID))),

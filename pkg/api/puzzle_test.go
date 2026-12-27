@@ -49,6 +49,7 @@ func (propertyLevelDifficulty) Difficulty(
 
 func newStubSystemRules(ctx context.Context) *rules.CompiledRules {
 	return rules.NewRulesCompiler(nil).Compile(ctx, []*dbgen.DifficultyRule{{
+		ID:                -1,
 		Enabled:           true,
 		ConditionProperty: dbgen.RuleConditionPropertyClientSideDetection,
 		ConditionOperator: dbgen.RuleConditionOperatorIn,
@@ -72,9 +73,10 @@ func TestPuzzleHandlerDefaultRules(t *testing.T) {
 		wantRuleID   int32
 	}{
 		{
-			name:      "AutomationFallback",
-			hints:     "automation",
-			wantLevel: uint8(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
+			name:       "AutomationFallback",
+			hints:      "automation",
+			wantLevel:  uint8(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
+			wantRuleID: -1,
 		},
 		{
 			name:      "CustomDoesNotTriggerFallback",
@@ -82,9 +84,10 @@ func TestPuzzleHandlerDefaultRules(t *testing.T) {
 			wantLevel: uint8(common.DifficultyLevelMedium),
 		},
 		{
-			name:      "CombinedDetectionFallback",
-			hints:     "automation,custom",
-			wantLevel: uint8(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
+			name:       "CombinedDetectionFallback",
+			hints:      "automation,custom",
+			wantLevel:  uint8(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
+			wantRuleID: -1,
 		},
 		{
 			name:      "NoHints",
@@ -305,8 +308,8 @@ func TestPuzzleHandlerDefaultRules(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if tc.wantRuleID == 0 && len(stats) != 0 {
-					t.Fatalf("fallback counted in rule statistics: %+v", stats)
+				if tc.wantRuleID <= 0 && len(stats) != 0 {
+					t.Fatalf("unexpected customer rule statistics: %+v", stats)
 				}
 				if tc.wantRuleID > 0 && (len(stats) != 1 || stats[0].RuleID != tc.wantRuleID || stats[0].Count != 1) {
 					t.Fatalf("custom rule %d missing from statistics: %+v", tc.wantRuleID, stats)
@@ -1407,19 +1410,23 @@ func TestInitSystemRulesAutomationDetection(t *testing.T) {
 		name       string
 		clientHint string
 		secCHUA    string
+		wantRuleID int32
 	}{
 		{
 			name:       "WidgetHint",
 			clientHint: "automation",
+			wantRuleID: -1,
 		},
 		{
-			name:    "HeadlessBrand",
-			secCHUA: `"Chromium";v="120", "HeadlessChrome";v="120"`,
+			name:       "HeadlessBrand",
+			secCHUA:    `"Chromium";v="120", "HeadlessChrome";v="120"`,
+			wantRuleID: -2,
 		},
 		{
 			name:       "BothSignals",
 			clientHint: "automation",
 			secCHUA:    `"Chromium";v="120", "HeadlessChrome";v="120"`,
+			wantRuleID: -2,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1435,8 +1442,8 @@ func TestInitSystemRulesAutomationDetection(t *testing.T) {
 			if applied.Level() != wantLevel {
 				t.Fatalf("applied level = %d, want %d", applied.Level(), wantLevel)
 			}
-			if applied.RuleID() != 0 {
-				t.Fatalf("applied rule ID = %d, want 0 (excluded from statistics)", applied.RuleID())
+			if applied.RuleID() != tc.wantRuleID {
+				t.Fatalf("applied rule ID = %d, want %d", applied.RuleID(), tc.wantRuleID)
 			}
 		})
 	}

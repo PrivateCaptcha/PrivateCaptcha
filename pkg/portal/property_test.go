@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"maps"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1163,7 +1165,7 @@ func TestPropertyRuleCountsByID(t *testing.T) {
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	day := today.AddDate(0, 0, -1)
 	weekStart, _ := db.PropertyRuleStatsStart(today, common.TimePeriodWeek)
-	for _, ids := range [][]int32{{5, 6, 0}, {5}} {
+	for _, ids := range [][]int32{{5, 6, 0, -1, -2}, {5, -1, math.MaxInt32, math.MinInt32}} {
 		var records []*common.AccessRecord
 		for i, id := range ids {
 			records = append(records, &common.AccessRecord{
@@ -1178,12 +1180,34 @@ func TestPropertyRuleCountsByID(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	want := map[int32]uint64{5: 2, 6: 1, math.MaxInt32: 1}
+	if ts, ok := timeSeries.(*db.TimeSeriesDB); ok {
+		var clientSide, bot, unmatched uint64
+		err := ts.Clickhouse.QueryRowContext(ctx, `SELECT
+			sumIf(count, toInt32(rule_id) = -1), sumIf(count, toInt32(rule_id) = -2), sumIf(count, rule_id = 0)
+			FROM privatecaptcha.rules_logs_1d WHERE property_id = ? AND timestamp = ?`, property.ID, day).
+			Scan(&clientSide, &bot, &unmatched)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if clientSide != 2 || bot != 1 || unmatched != 0 {
+			t.Fatalf("stored counts: client-side=%d bot=%d unmatched=%d, want 2/1/0", clientSide, bot, unmatched)
+		}
+
+		// Before migration 21, customer rule counts were stored without a rule ID.
+		if _, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.rules_logs_1d
+			(user_id, org_id, property_id, timestamp, count, rule_id) VALUES (?, ?, ?, ?, 7, 0)`,
+			user.ID, org.ID, property.ID, day); err != nil {
+			t.Fatal(err)
+		}
+		want[0] = 7
+	}
 	points, err := timeSeries.RetrievePropertyRuleStatsByPeriod(ctx, user.ID, org.ID, property.ID, weekStart)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(points) != 2 {
-		t.Fatalf("got %d points, want 2: %+v", len(points), points)
+	if len(points) != len(want) {
+		t.Fatalf("got %d points, want %d: %+v", len(points), len(want), points)
 	}
 	counts := make(map[int32]uint64)
 	for _, point := range points {
@@ -1192,8 +1216,8 @@ func TestPropertyRuleCountsByID(t *testing.T) {
 		}
 		counts[point.RuleID] = point.Count
 	}
-	if counts[5] != 2 || counts[6] != 1 {
-		t.Errorf("got counts %v, want map[5:2 6:1]", counts)
+	if !maps.Equal(counts, want) {
+		t.Errorf("got counts %v, want %v", counts, want)
 	}
 
 	t.Run("CacheAndInvalidation", func(t *testing.T) {
@@ -1625,7 +1649,8 @@ func TestGetPropertyRuleStats(t *testing.T) {
 			t.Fatalf("expected rule %d in individual cache before eviction", id)
 		}
 	}
-	addMatches(0, day, 1) // No rule matched.
+	addMatches(0, day, 1)   // No rule matched.
+	addMatches(-1, day, 11) // System rules must not displace customer rules or contribute to Other.
 
 	if err := timeSeries.WriteAccessLogBatch(ctx, accessRecords); err != nil {
 		t.Fatalf("Failed to write access log batch: %v", err)

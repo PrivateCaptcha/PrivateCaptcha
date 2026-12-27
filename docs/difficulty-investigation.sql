@@ -2,7 +2,7 @@
 -- Requires migration 27. Base includes rules, property includes verification imbalance, user includes amplification.
 -- Difficulty is the sum of the four unrounded averages. Buckets without measurements show NULL.
 -- Hour: req/try is raw. dev applies +10 smoothing to hourly totals instead of each server's two live 5-minute buckets.
--- Rules: only the last recorded positive ID per request. Both built-in detection rules use ID 0.
+-- Rules: last match per request. Positive IDs are customer rules, -1 is client-side detection, -2 is User-Agent bot detection.
 -- Expires: property totals by expiration date. UA flags count Bot devices or an empty OS, not confirmed rule hits.
 -- FP now: top 10 fingerprints by share of the property's retained, unfinalized puzzles with a fingerprint.
 -- T/Y/3d = today / yesterday / distinct across the previous 3 days by UTC issuance, across all properties.
@@ -48,9 +48,9 @@ WITH
     ),
     rules AS
     (
-        SELECT timestamp AS ts, sum(count) AS hits, sumMap([rule_id], [count]) AS by_id
+        SELECT timestamp AS ts, sum(count) AS hits, sumMap([toInt32(rule_id)], [count]) AS by_id
         FROM privatecaptcha.rules_logs_1d
-        WHERE property_id = pid AND timestamp >= toStartOfDay(start) AND timestamp < t AND rule_id > 0
+        WHERE property_id = pid AND timestamp >= toStartOfDay(start) AND timestamp < t AND rule_id != 0
         GROUP BY ts
     ),
     -- Recent outcomes retain the fingerprint, but only the expiration date survives.

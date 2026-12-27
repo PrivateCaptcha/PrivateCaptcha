@@ -790,6 +790,7 @@ func TestRulesPairSystemRules(t *testing.T) {
 	property := difficulty.NewStubProperty(1, true, 1, 1, int16(common.DifficultyLevelMedium), dbgen.DifficultyGrowthMedium)
 	systemRules := NewCompiledRules([]rule{&difficultyLevelRule{
 		RuleBase: RuleBase{
+			RuleID:  -1,
 			Matcher: &AlwaysMatcher{},
 		},
 		PercentDiff: 300,
@@ -840,8 +841,8 @@ func TestRulesPairSystemRules(t *testing.T) {
 			}
 			ri := newTestRequestInfo("", netip.MustParseAddr("192.0.2.1"))
 			applied := pair.Apply(ri, property)
-			if applied.Level() != systemLevel || applied.RuleID() != 0 {
-				t.Fatalf("applied level/rule ID = %d/%d, want %d/0", applied.Level(), applied.RuleID(), systemLevel)
+			if applied.Level() != systemLevel || applied.RuleID() != -1 {
+				t.Fatalf("applied level/rule ID = %d/%d, want %d/-1", applied.Level(), applied.RuleID(), systemLevel)
 			}
 		})
 	}

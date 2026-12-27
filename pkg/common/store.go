@@ -79,7 +79,7 @@ type TimeSeriesStore interface {
 	RetrievePropertyRequesterStats(ctx context.Context, userID, orgID, propertyID int32, period TimePeriod) ([]RequesterStat, error)
 	RetrieveFormStatsByPeriod(ctx context.Context, orgID, formID int32, period TimePeriod) ([]*FormSubmitStat, error)
 	RetrieveFailingForms(ctx context.Context, threshold, limit int) ([]*FailingFormCandidate, error)
-	// RetrievePropertyRuleStatsByPeriod reads daily stats from a UTC day boundary.
+	// RetrievePropertyRuleStatsByPeriod reads daily customer rule stats from a UTC day boundary.
 	RetrievePropertyRuleStatsByPeriod(ctx context.Context, userID, orgID, propertyID int32, from time.Time) ([]RuleTimeCount, error)
 	RetrieveRecentTopProperties(ctx context.Context, limit int) (map[int32]uint, error)
 	DeleteFormsData(ctx context.Context, formIDs []int32) error
