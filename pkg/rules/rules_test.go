@@ -65,6 +65,16 @@ func newStubProperty() *difficulty.StubProperty {
 	return difficulty.NewStubProperty(1, true, 1, 1, 50, dbgen.DifficultyGrowthMedium)
 }
 
+func newAlwaysRule(id int32, action dbgen.RuleActionProperty, value int32) *dbgen.DifficultyRule {
+	return &dbgen.DifficultyRule{
+		ID:                id,
+		Enabled:           true,
+		ConditionProperty: dbgen.RuleConditionPropertyAlways,
+		ActionProperty:    action,
+		ActionValue:       value,
+	}
+}
+
 func expectedDifficultyLevel(baseLevel int16, percentDiff int32) int16 {
 	adjusted := baseLevel + int16(percentDiff*(common.DifficultyDelta/2)/100)
 	if adjusted < int16(common.MinDifficultyLevel) {
@@ -753,14 +763,26 @@ func TestCompiledRulesApplyLastMatchWinsLevel(t *testing.T) {
 
 	ri := newTestRequestInfo("BadBot/1.0", netip.MustParseAddr("1.2.3.4"))
 	result, terminal := compiled.Apply(ri, prop)
-	// Both rules match; last rule applies on top of first rule's result
-	firstLevel := expectedDifficultyLevel(50, 50)
-	expected := expectedDifficultyLevel(firstLevel, 100)
+	expected := expectedDifficultyLevel(prop.Level(), 100)
 	if terminal {
 		t.Error("Expected non-terminal result for level rules")
 	}
 	if result.Level() != expected {
 		t.Errorf("Expected last-match-wins level %d, got %d", expected, result.Level())
+	}
+}
+
+func TestCompiledRulesLastMatchByPosition(t *testing.T) {
+	first := newAlwaysRule(20, dbgen.RuleActionPropertyDifficultyLevelPercent, 50)
+	first.Position = 1
+	last := newAlwaysRule(10, dbgen.RuleActionPropertyDifficultyLevelPercent, 100)
+	last.Position = 2
+	compiled := testCompiler.Compile(t.Context(), []*dbgen.DifficultyRule{last, first})
+
+	ri := newTestRequestInfo("", netip.MustParseAddr("192.0.2.1"))
+	result, _ := compiled.Apply(ri, newStubProperty())
+	if result.Level() != 58 || result.RuleID() != last.ID {
+		t.Errorf("level/rule ID = %d/%d, want 58/%d", result.Level(), result.RuleID(), last.ID)
 	}
 }
 
@@ -792,27 +814,22 @@ func TestRulesPairSystemRules(t *testing.T) {
 		name          string
 		propertyRules *CompiledRules
 		orgRules      *CompiledRules
-		wantLevel     int16
 	}{
 		{
-			name:      "SystemOnly",
-			wantLevel: systemLevel,
+			name: "SystemOnly",
 		},
 		{
 			name:          "SystemAndProperty",
 			propertyRules: propertyRules,
-			wantLevel:     expectedDifficultyLevel(expectedDifficultyLevel(property.Level(), 100), 300),
 		},
 		{
-			name:      "SystemAndOrganization",
-			orgRules:  orgRules,
-			wantLevel: expectedDifficultyLevel(expectedDifficultyLevel(property.Level(), -50), 300),
+			name:     "SystemAndOrganization",
+			orgRules: orgRules,
 		},
 		{
 			name:          "AllRuleSources",
 			propertyRules: propertyRules,
 			orgRules:      orgRules,
-			wantLevel:     expectedDifficultyLevel(expectedDifficultyLevel(expectedDifficultyLevel(property.Level(), 100), -50), 300),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -823,8 +840,8 @@ func TestRulesPairSystemRules(t *testing.T) {
 			}
 			ri := newTestRequestInfo("", netip.MustParseAddr("192.0.2.1"))
 			applied := pair.Apply(ri, property)
-			if applied.Level() != tc.wantLevel || applied.RuleID() != 0 {
-				t.Fatalf("applied level/rule ID = %d/%d, want %d/0", applied.Level(), applied.RuleID(), tc.wantLevel)
+			if applied.Level() != systemLevel || applied.RuleID() != 0 {
+				t.Fatalf("applied level/rule ID = %d/%d, want %d/0", applied.Level(), applied.RuleID(), systemLevel)
 			}
 		})
 	}
@@ -843,44 +860,47 @@ func TestRulesPairSystemBlock(t *testing.T) {
 	}
 }
 
-func TestRulesPairPropertyAndOrgCumulative(t *testing.T) {
-	propertyRules := []*dbgen.DifficultyRule{
-		{
-			ConditionProperty: dbgen.RuleConditionPropertyUserAgent,
-			ConditionOperator: dbgen.RuleConditionOperatorContains,
-			ConditionValueStr: pgtype.Text{String: "Bot", Valid: true},
-			PropertyID:        pgtype.Int4{Int32: 1, Valid: true},
-			ActionProperty:    dbgen.RuleActionPropertyDifficultyLevelPercent,
-			ActionValue:       30,
-			Position:          1,
-			Enabled:           true,
-		},
+func TestRulesPairOrgGrowthPreservesPropertyLevel(t *testing.T) {
+	pair := &RulesPair{
+		PropertyRules: testCompiler.Compile(t.Context(), []*dbgen.DifficultyRule{
+			newAlwaysRule(1, dbgen.RuleActionPropertyDifficultyLevelPercent, 50),
+		}),
+		OrgRules: testCompiler.Compile(t.Context(), []*dbgen.DifficultyRule{
+			newAlwaysRule(2, dbgen.RuleActionPropertyDifficultyGrowth, 3),
+		}),
 	}
-	orgRules := []*dbgen.DifficultyRule{
-		{
-			ConditionProperty: dbgen.RuleConditionPropertyUserAgent,
-			ConditionOperator: dbgen.RuleConditionOperatorContains,
-			ConditionValueStr: pgtype.Text{String: "Bot", Valid: true},
-			OrgID:             pgtype.Int4{Int32: 1, Valid: true},
-			ActionProperty:    dbgen.RuleActionPropertyDifficultyLevelPercent,
-			ActionValue:       100,
-			Position:          1,
-			Enabled:           true,
-		},
+	ri := newTestRequestInfo("", netip.MustParseAddr("192.0.2.1"))
+	result := pair.Apply(ri, newStubProperty())
+	if result.Level() != 54 || result.RuleID() != 2 {
+		t.Errorf("level/rule ID = %d/%d, want 54/2", result.Level(), result.RuleID())
 	}
+	if result.Growth() != dbgen.DifficultyGrowthFast {
+		t.Errorf("growth = %s, want fast from org rule", result.Growth())
+	}
+}
 
-	compiledProp := testCompiler.Compile(context.Background(), propertyRules)
-	compiledOrg := testCompiler.Compile(context.Background(), orgRules)
-	rp := &RulesPair{PropertyRules: compiledProp, OrgRules: compiledOrg}
-	prop := newStubProperty()
-
+func TestRulesPairLastMatchPerAction(t *testing.T) {
+	pair := &RulesPair{
+		PropertyRules: testCompiler.Compile(t.Context(), []*dbgen.DifficultyRule{
+			newAlwaysRule(1, dbgen.RuleActionPropertyDifficultyLevelPercent, 30),
+			newAlwaysRule(2, dbgen.RuleActionPropertyDifficultyGrowth, 3),
+			newAlwaysRule(3, dbgen.RuleActionPropertyEdgeTokenValidityInterval, 4),
+		}),
+		OrgRules: testCompiler.Compile(t.Context(), []*dbgen.DifficultyRule{
+			newAlwaysRule(4, dbgen.RuleActionPropertyEdgeTokenValidityInterval, 1),
+			newAlwaysRule(5, dbgen.RuleActionPropertyDifficultyLevelPercent, 100),
+		}),
+	}
 	ri := newTestRequestInfo("BadBot/1.0", netip.MustParseAddr("1.2.3.4"))
-	result := rp.Apply(ri, prop)
-	// Property rule applies first, then org rule applies on top of the property rule result
-	propLevel := expectedDifficultyLevel(50, 30)
-	expected := expectedDifficultyLevel(propLevel, 100)
-	if result.Level() != expected {
-		t.Errorf("Expected cumulative level %d from property+org rules, got %d", expected, result.Level())
+	result := pair.Apply(ri, newStubProperty())
+	if result.Level() != 58 || result.RuleID() != 5 {
+		t.Errorf("level/rule ID = %d/%d, want 58/5", result.Level(), result.RuleID())
+	}
+	if result.Growth() != dbgen.DifficultyGrowthFast {
+		t.Errorf("growth = %s, want fast from property rule", result.Growth())
+	}
+	if result.EdgeTokenValidity() != 5*time.Minute {
+		t.Errorf("edge validity = %v, want 5m from org rule", result.EdgeTokenValidity())
 	}
 }
 
@@ -2587,7 +2607,7 @@ func TestTerminalLevelRuleStopsProcessing(t *testing.T) {
 	}
 }
 
-func TestNonTerminalLevelRulesCumulative(t *testing.T) {
+func TestNonTerminalLevelRuleOverridesClampedLevel(t *testing.T) {
 	rules := []*dbgen.DifficultyRule{
 		{
 			ID:                1,
@@ -2595,7 +2615,7 @@ func TestNonTerminalLevelRulesCumulative(t *testing.T) {
 			ConditionOperator: dbgen.RuleConditionOperatorContains,
 			ConditionValueStr: pgtype.Text{String: "Bot", Valid: true},
 			ActionProperty:    dbgen.RuleActionPropertyDifficultyLevelPercent,
-			ActionValue:       20,
+			ActionValue:       300,
 			Position:          1,
 			Enabled:           true,
 		},
@@ -2605,27 +2625,25 @@ func TestNonTerminalLevelRulesCumulative(t *testing.T) {
 			ConditionOperator: dbgen.RuleConditionOperatorContains,
 			ConditionValueStr: pgtype.Text{String: "Bot", Valid: true},
 			ActionProperty:    dbgen.RuleActionPropertyDifficultyLevelPercent,
-			ActionValue:       50,
+			ActionValue:       -50,
 			Position:          2,
 			Enabled:           true,
 		},
 	}
 
 	compiled := testCompiler.Compile(context.Background(), rules)
-	prop := newStubProperty()
+	prop := difficulty.NewStubProperty(1, true, 1, 1, 240, dbgen.DifficultyGrowthMedium)
 	ri := newTestRequestInfo("BadBot/1.0", netip.MustParseAddr("1.2.3.4"))
 	result, terminal := compiled.Apply(ri, prop)
 	if terminal {
 		t.Error("Expected non-terminal result")
 	}
-	firstLevel := expectedDifficultyLevel(50, 20)
-	expected := expectedDifficultyLevel(firstLevel, 50)
-	if result.Level() != expected {
-		t.Errorf("Expected last-match-wins level %d, got %d", expected, result.Level())
+	if result.Level() != 236 || result.RuleID() != 2 {
+		t.Errorf("level/rule ID = %d/%d, want 236/2", result.Level(), result.RuleID())
 	}
 }
 
-func TestNonTerminalGrowthRulesCumulativeMax(t *testing.T) {
+func TestNonTerminalGrowthRuleOverridesSlowerGrowth(t *testing.T) {
 	rules := []*dbgen.DifficultyRule{
 		{
 			ID:                1,
@@ -2657,7 +2675,7 @@ func TestNonTerminalGrowthRulesCumulativeMax(t *testing.T) {
 		t.Error("Expected non-terminal result")
 	}
 	if result.Growth() != dbgen.DifficultyGrowthFast {
-		t.Errorf("Expected max growth fast, got %s", result.Growth())
+		t.Errorf("Expected growth fast from last rule, got %s", result.Growth())
 	}
 }
 
@@ -2697,7 +2715,7 @@ func TestNonTerminalGrowthRulesLastMatchWins(t *testing.T) {
 	}
 }
 
-func TestMixedLevelAndGrowthCumulative(t *testing.T) {
+func TestLevelAndGrowthRulesApplyIndependently(t *testing.T) {
 	rules := []*dbgen.DifficultyRule{
 		{
 			ID:                1,
@@ -2737,7 +2755,7 @@ func TestMixedLevelAndGrowthCumulative(t *testing.T) {
 	}
 }
 
-func TestTerminalBreakStopsLevelAccumulation(t *testing.T) {
+func TestTerminalBreakStopsLevelOverrides(t *testing.T) {
 	rules := []*dbgen.DifficultyRule{
 		{
 			ID:                1,
@@ -2857,9 +2875,9 @@ func TestTerminalPropertyRuleAllowsOrgRules(t *testing.T) {
 
 	ri := newTestRequestInfo("BadBot/1.0", netip.MustParseAddr("1.2.3.4"))
 	result := rp.Apply(ri, prop)
-	expected := expectedDifficultyLevel(expectedDifficultyLevel(50, 30), 100)
+	expected := expectedDifficultyLevel(prop.Level(), 100)
 	if result.Level() != expected {
-		t.Errorf("Expected level %d from property and org rules, got %d", expected, result.Level())
+		t.Errorf("Expected level %d from org rule, got %d", expected, result.Level())
 	}
 }
 
@@ -2945,9 +2963,7 @@ func TestTerminalLevelRuleInMiddle(t *testing.T) {
 	if !terminal {
 		t.Error("Expected terminal result")
 	}
-	// Rule 1 (+20%) applies first, then rule 2 (+50% terminal) applies on top; rule 3 (+100%) not reached
-	firstLevel := expectedDifficultyLevel(50, 20)
-	expected := expectedDifficultyLevel(firstLevel, 50)
+	expected := expectedDifficultyLevel(prop.Level(), 50)
 	if result.Level() != expected {
 		t.Errorf("Expected level %d (last-match-wins before terminal stop), got %d", expected, result.Level())
 	}
@@ -2987,7 +3003,7 @@ func TestBlockRuleTerminalWithPriorLevel(t *testing.T) {
 	}
 	expected := expectedDifficultyLevel(50, 50)
 	if result.Level() != expected {
-		t.Errorf("Expected level %d (accumulated before block), got %d", expected, result.Level())
+		t.Errorf("Expected level %d before block, got %d", expected, result.Level())
 	}
 }
 
@@ -3022,8 +3038,7 @@ func TestMultipleNonTerminalLastMatchWinsLevel(t *testing.T) {
 	if terminal {
 		t.Error("Expected non-terminal result")
 	}
-	firstLevel := expectedDifficultyLevel(50, 100)
-	expected := expectedDifficultyLevel(firstLevel, 20)
+	expected := expectedDifficultyLevel(prop.Level(), 20)
 	if result.Level() != expected {
 		t.Errorf("Expected last-match-wins level %d, got %d", expected, result.Level())
 	}
@@ -3066,7 +3081,7 @@ func TestOnlySecondRuleMatches(t *testing.T) {
 	}
 }
 
-func TestTerminalBreakRulePreservesAccumulatedGrowth(t *testing.T) {
+func TestTerminalBreakRulePreservesGrowthOverride(t *testing.T) {
 	rules := []*dbgen.DifficultyRule{
 		{
 			ID:                1,
@@ -3108,7 +3123,7 @@ func TestTerminalBreakRulePreservesAccumulatedGrowth(t *testing.T) {
 		t.Error("Expected terminal result")
 	}
 	if result.Growth() != dbgen.DifficultyGrowthFast {
-		t.Errorf("Expected accumulated growth fast, got %s", result.Growth())
+		t.Errorf("Expected growth fast before break, got %s", result.Growth())
 	}
 	if result.Level() != 50 {
 		t.Errorf("Expected original level 50, got %d", result.Level())

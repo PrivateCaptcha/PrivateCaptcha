@@ -135,9 +135,13 @@ func (cr *CompiledRules) Apply(ri *RequestInfo, p difficulty.Property) (difficul
 		return p, false
 	}
 
-	op := &overrideProperty{
-		base:   p,
-		ruleID: p.RuleID(),
+	op := &overrideProperty{}
+	if previous, ok := p.(*overrideProperty); ok {
+		// Carry overrides across rule sources while keeping the original property as the base.
+		*op = *previous
+	} else {
+		op.base = p
+		op.ruleID = p.RuleID()
 	}
 	anyMatched := false
 
@@ -173,7 +177,7 @@ func (cr *CompiledRules) checkRequestBlocked(ri *RequestInfo) (blocked bool, ter
 }
 
 // RulesPair applies property, organization, and system rules, in that order.
-// Terminal rules cannot stop subsequent rule sources.
+// The last match for each setting wins. Terminal rules stop only their own rule source.
 type RulesPair struct {
 	SystemRules   *CompiledRules
 	PropertyRules *CompiledRules
@@ -277,7 +281,7 @@ type difficultyLevelRule struct {
 }
 
 func (r *difficultyLevelRule) Apply(op *overrideProperty) bool {
-	baseLevel := op.Level()
+	baseLevel := op.base.Level()
 	adjustedLevel := baseLevel + int16(int32(r.PercentDiff)*(common.DifficultyDelta/2)/100)
 	if adjustedLevel < int16(common.MinDifficultyLevel) {
 		adjustedLevel = int16(common.MinDifficultyLevel)

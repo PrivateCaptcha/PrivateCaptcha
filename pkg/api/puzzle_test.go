@@ -136,7 +136,7 @@ func TestPuzzleHandlerDefaultRules(t *testing.T) {
 			hints:        "automation",
 			propertyRule: true,
 			orgRule:      true,
-			wantLevel:    uint8(common.DifficultyLevelMedium + common.DifficultyDelta),
+			wantLevel:    uint8(common.DifficultyLevelMedium + common.DifficultyDelta/2),
 			wantRuleID:   43,
 		},
 		{
@@ -1402,27 +1402,24 @@ func TestInitSystemRulesAutomationDetection(t *testing.T) {
 	srv := newSystemRulesServer(t)
 
 	property := difficulty.NewStubProperty(1, true, 1, 1, int16(common.DifficultyLevelMedium), dbgen.DifficultyGrowthMedium)
+	wantLevel := int16(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2)
 	for _, tc := range []struct {
 		name       string
 		clientHint string
 		secCHUA    string
-		wantLevel  int16
 	}{
 		{
 			name:       "WidgetHint",
 			clientHint: "automation",
-			wantLevel:  int16(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
 		},
 		{
-			name:      "HeadlessBrand",
-			secCHUA:   `"Chromium";v="120", "HeadlessChrome";v="120"`,
-			wantLevel: int16(common.DifficultyLevelMedium + 3*common.DifficultyDelta/2),
+			name:    "HeadlessBrand",
+			secCHUA: `"Chromium";v="120", "HeadlessChrome";v="120"`,
 		},
 		{
 			name:       "BothSignals",
 			clientHint: "automation",
 			secCHUA:    `"Chromium";v="120", "HeadlessChrome";v="120"`,
-			wantLevel:  int16(min(common.MaxDifficultyLevel, common.DifficultyLevelMedium+3*common.DifficultyDelta)),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1435,8 +1432,8 @@ func TestInitSystemRulesAutomationDetection(t *testing.T) {
 				req.Header.Set("Sec-CH-UA", tc.secCHUA)
 			}
 			applied, _ := srv.SystemRules.Apply(rules.NewRequestInfo(req, ""), property)
-			if applied.Level() != tc.wantLevel {
-				t.Fatalf("applied level = %d, want %d", applied.Level(), tc.wantLevel)
+			if applied.Level() != wantLevel {
+				t.Fatalf("applied level = %d, want %d", applied.Level(), wantLevel)
 			}
 			if applied.RuleID() != 0 {
 				t.Fatalf("applied rule ID = %d, want 0 (excluded from statistics)", applied.RuleID())
