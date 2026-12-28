@@ -55,6 +55,9 @@ const (
 	mapClearHint  mapResizeHint = 2
 )
 
+// ComputeOp is returned by the function passed to [Map.Compute] and
+// tells what to do with the entry: update it ([UpdateOp]), delete it
+// ([DeleteOp]) or leave it as it is ([CancelOp]).
 type ComputeOp int
 
 const (
@@ -75,7 +78,7 @@ type loadOp int
 
 const (
 	noLoadOp loadOp = iota
-	loadOrComputeOp
+	loadOrStoreOp
 	loadAndDeleteOp
 )
 
@@ -87,7 +90,29 @@ type MapOf[K comparable, V any] = Map[K, V]
 // coordination. It follows the interface of sync.Map with
 // a number of valuable extensions like Compute or Size.
 //
-// A Map must not be copied after first use.
+// Map instances must be created with NewMap function. Unlike with
+// sync.Map, the zero value is not usable: calling a method on it
+// panics. A Map must not be copied after first use.
+//
+// Like a built-in map, Map stores copies of the values passed to it
+// and returns copies of the stored values. To modify a stored value
+// atomically, use Compute. If V is a pointer, a slice or a map,
+// access to the data it refers to is not synchronized by the Map.
+//
+// Apart from the methods of sync.Map, the main methods are:
+//   - Compute atomically updates, deletes or inspects the value for
+//     a key. It replaces CompareAndSwap and CompareAndDelete methods
+//     of sync.Map.
+//   - LoadAndStore replaces Swap of sync.Map. Unlike Swap, it
+//     returns the given value, and not nil, if the key is missing.
+//   - LoadOrCompute returns the value for a key, computing and
+//     storing it first if the key is missing. If multiple goroutines
+//     ask for the same missing key at once, then as soon as one of
+//     them stores a value, the rest get it without computing it.
+//   - DeleteMatching deletes the entries selected by a function.
+//   - Range and All iterate over the map. RangeRelaxed and
+//     AllRelaxed are faster, but may visit a key more than once.
+//   - Size returns the number of entries.
 //
 // Map uses a modified version of Cache-Line Hash Table (CLHT)
 // data structure: https://github.com/LPD-EPFL/CLHT
@@ -152,7 +177,7 @@ type counterStripe struct {
 // entriesPerMapBucket entries.
 type bucketPadded struct {
 	//lint:ignore U1000 ensure each bucket takes two cache lines on both 32 and 64-bit archs
-	pad [cacheLineSize - unsafe.Sizeof(bucket{})]byte
+	pad [(cacheLineSize - unsafe.Sizeof(bucket{})%cacheLineSize) % cacheLineSize]byte
 	bucket
 }
 
@@ -179,7 +204,9 @@ type entry[K comparable, V any] struct {
 	value V
 }
 
-// MapConfig defines configurable Map options.
+// MapConfig defines configurable Map options. It is set up with
+// the option functions passed to [NewMap], such as [WithPresize]
+// or [WithGrowOnly].
 type MapConfig struct {
 	sizeHint int
 	growOnly bool
@@ -220,7 +247,11 @@ func NewMapOf[K comparable, V any](options ...func(*MapConfig)) *Map[K, V] {
 }
 
 // NewMap creates a new Map instance configured with the given
-// options.
+// options. The available options are [WithPresize] and
+// [WithGrowOnly]:
+//
+//	m := xsync.NewMap[string, int]()
+//	presized := xsync.NewMap[string, int](xsync.WithPresize(10_000))
 func NewMap[K comparable, V any](options ...func(*MapConfig)) *Map[K, V] {
 	c := &MapConfig{
 		sizeHint: defaultMinMapTableLen * entriesPerMapBucket,
@@ -478,7 +509,7 @@ func (m *Map[K, V]) Store(key K, value V) {
 // Otherwise, it stores and returns the given value.
 // The loaded result is true if the value was loaded, false if stored.
 func (m *Map[K, V]) LoadOrStore(key K, value V) (actual V, loaded bool) {
-	return m.doCompute(
+	return m.doComputeUnsafe(
 		key,
 		func(oldValue V, loaded bool) (V, ComputeOp) {
 			if loaded {
@@ -486,8 +517,7 @@ func (m *Map[K, V]) LoadOrStore(key K, value V) (actual V, loaded bool) {
 			}
 			return value, UpdateOp
 		},
-		loadOrComputeOp,
-		false,
+		loadOrStoreOp,
 	)
 }
 
@@ -495,15 +525,19 @@ func (m *Map[K, V]) LoadOrStore(key K, value V) (actual V, loaded bool) {
 // while setting the new value for the key.
 // It stores the new value and returns the existing one, if present.
 // The loaded result is true if the existing value was loaded,
-// false otherwise.
+// false otherwise. If there was no existing value, actual is
+// the given value.
+//
+// This method replaces Swap of sync.Map with one difference: for
+// a missing key, Swap returns nil, while LoadAndStore returns the
+// given value. Check loaded to tell if there was an existing value.
 func (m *Map[K, V]) LoadAndStore(key K, value V) (actual V, loaded bool) {
-	return m.doCompute(
+	return m.doComputeUnsafe(
 		key,
 		func(V, bool) (V, ComputeOp) {
 			return value, UpdateOp
 		},
 		noLoadOp,
-		false,
 	)
 }
 
@@ -515,10 +549,39 @@ func (m *Map[K, V]) LoadAndStore(key K, value V) (actual V, loaded bool) {
 // cancel value, the computation is cancelled and the zero value
 // for type V is returned.
 //
+// valueFn is called at most once per LoadOrCompute call, and only
+// if the key is not present.
+//
+// If multiple goroutines call LoadOrCompute for the same missing
+// key at once, their functions are called one after another. As
+// soon as one of them stores a value, the remaining calls return
+// it without calling their functions. If a function cancels the
+// computation, nothing is stored, so the next one is called.
+//
+// A concurrent [Map.Clear] is an exception. Clear doesn't wait for
+// a valueFn that is already running, so a LoadOrCompute call made
+// after the Clear may run its function at the same time.
+//
+// To return an error from valueFn, assign it to a variable declared
+// outside of the function and cancel the computation:
+//
+//	var err error
+//	re, _ := m.LoadOrCompute(pattern, func() (*regexp.Regexp, bool) {
+//		var re *regexp.Regexp
+//		re, err = regexp.Compile(pattern)
+//		return re, err != nil
+//	})
+//	if err != nil {
+//		return err // nothing was stored
+//	}
+//
 // This call locks a hash table bucket while the compute function
 // is executed. It means that modifications on other entries in
 // the bucket will be blocked until the valueFn executes. Consider
-// this when the function includes long-running operations.
+// this when the function includes long-running operations. For
+// such operations, store a placeholder that is cheap to create,
+// like a pointer to a struct with a sync.Once and the result,
+// and run the operation after LoadOrCompute returns.
 //
 // valueFn must not modify the map, including calls to [Map.Clear],
 // or iterate it with [Map.Range], [Map.All] or [ToPlainMap], and it
@@ -531,7 +594,39 @@ func (m *Map[K, V]) LoadOrCompute(
 	key K,
 	valueFn func() (newValue V, cancel bool),
 ) (value V, loaded bool) {
-	return m.doCompute(
+	table := m.table.Load()
+	var hash uint64
+	if m.intKey {
+		hash = hashUint64(table.intSeed, toUint64(key))
+	} else {
+		hash = maphash.Comparable(table.seed, key)
+	}
+	h1 := h1(hash)
+	h2w := broadcast(h2(hash))
+	bidx := uint64(len(table.buckets)-1) & h1
+	b := &table.buckets[bidx]
+	for {
+		metaw := atomic.LoadUint64(&b.meta)
+		markedw := markZeroBytes(metaw^h2w) & metaMask
+		for markedw != 0 {
+			idx := firstMarkedByteIndex(markedw)
+			eptr := atomic.LoadPointer(&b.entries[idx])
+			if eptr != nil {
+				e := (*entry[K, V])(eptr)
+				if e.key == key {
+					return e.value, true
+				}
+			}
+			markedw &= markedw - 1
+		}
+		bptr := atomic.LoadPointer(&b.next)
+		if bptr == nil {
+			break
+		}
+		b = (*bucketPadded)(bptr)
+	}
+	var computed bool
+	value, ok := m.doCompute(
 		key,
 		func(oldValue V, loaded bool) (V, ComputeOp) {
 			if loaded {
@@ -539,13 +634,15 @@ func (m *Map[K, V]) LoadOrCompute(
 			}
 			newValue, c := valueFn()
 			if !c {
+				computed = true
 				return newValue, UpdateOp
 			}
 			return oldValue, CancelOp
 		},
-		loadOrComputeOp,
-		false,
+		table,
+		hash,
 	)
+	return value, ok && !computed
 }
 
 // Compute either sets the computed new value for the key,
@@ -561,8 +658,27 @@ func (m *Map[K, V]) LoadOrCompute(
 // updating the map every time. The ok result indicates
 // whether the entry is present in the map after the compute
 // operation. The actual result contains the value of the map
-// if a corresponding entry is present, or the zero value
-// otherwise. See the example for a few use cases.
+// if a corresponding entry is present. Otherwise, it contains
+// the value deleted by this call or, if there was nothing to
+// delete, the zero value. valueFn is called exactly once.
+//
+// For example, the following call increments a counter stored
+// under the key, starting from zero if the key is not present:
+//
+//	m.Compute(key, func(oldValue int, loaded bool) (int, xsync.ComputeOp) {
+//		return oldValue + 1, xsync.UpdateOp
+//	})
+//
+// And this one is a compare-and-swap that never creates an entry:
+//
+//	swapped := false
+//	m.Compute(key, func(oldValue State, loaded bool) (State, xsync.ComputeOp) {
+//		if !loaded || oldValue != from {
+//			return oldValue, xsync.CancelOp
+//		}
+//		swapped = true
+//		return to, xsync.UpdateOp
+//	})
 //
 // This call locks a hash table bucket while the compute function
 // is executed. It means that modifications on other entries in
@@ -580,20 +696,19 @@ func (m *Map[K, V]) Compute(
 	key K,
 	valueFn func(oldValue V, loaded bool) (newValue V, op ComputeOp),
 ) (actual V, ok bool) {
-	return m.doCompute(key, valueFn, noLoadOp, true)
+	return m.doCompute(key, valueFn, nil, 0)
 }
 
 // LoadAndDelete deletes the value for a key, returning the previous
 // value if any. The loaded result reports whether the key was
 // present.
 func (m *Map[K, V]) LoadAndDelete(key K) (value V, loaded bool) {
-	return m.doCompute(
+	return m.doComputeUnsafe(
 		key,
 		func(value V, loaded bool) (V, ComputeOp) {
 			return value, DeleteOp
 		},
 		loadAndDeleteOp,
-		false,
 	)
 }
 
@@ -602,11 +717,164 @@ func (m *Map[K, V]) Delete(key K) {
 	m.LoadAndDelete(key)
 }
 
+// doCompute executes a user-supplied valueFn under the bucket lock,
+// releasing the lock if valueFn panics or calls runtime.Goexit.
+// If table is non-nil, the first attempt reuses table and hash instead
+// of reloading the table and rehashing key.
+// Used by Compute and LoadOrCompute.
 func (m *Map[K, V]) doCompute(
 	key K,
 	valueFn func(oldValue V, loaded bool) (V, ComputeOp),
+	table *mapTable[K, V],
+	hash uint64,
+) (V, bool) {
+	var lockedMu *sync.Mutex
+	defer func() {
+		if lockedMu != nil {
+			lockedMu.Unlock()
+		}
+	}()
+	for {
+	compute_attempt:
+		var (
+			emptyb   *bucketPadded
+			emptyidx int
+		)
+		if table == nil {
+			table = m.table.Load()
+			if m.intKey {
+				hash = hashUint64(table.intSeed, toUint64(key))
+			} else {
+				hash = maphash.Comparable(table.seed, key)
+			}
+		}
+		tableLen := len(table.buckets)
+		h1 := h1(hash)
+		h2 := h2(hash)
+		h2w := broadcast(h2)
+		bidx := uint64(tableLen-1) & h1
+		rootb := &table.buckets[bidx]
+
+		rootb.mu.Lock()
+		// The following two checks must go in reverse to what's
+		// in the resize method.
+		if seq := resizeSeq(m.resizeCtl.Load()); seq&1 == 1 {
+			// Resize is in progress. Help with the transfer, then go for another attempt.
+			rootb.mu.Unlock()
+			m.helpResize(seq)
+			table = nil
+			goto compute_attempt
+		}
+		if m.newerTableExists(table) {
+			// Someone resized the table. Go for another attempt.
+			rootb.mu.Unlock()
+			table = nil
+			goto compute_attempt
+		}
+		b := rootb
+		for {
+			metaw := b.meta
+			markedw := markZeroBytes(metaw^h2w) & metaMask
+			for markedw != 0 {
+				idx := firstMarkedByteIndex(markedw)
+				eptr := b.entries[idx]
+				if eptr != nil {
+					e := (*entry[K, V])(eptr)
+					if e.key == key {
+						// In-place update/delete.
+						oldv := e.value
+						lockedMu = &rootb.mu
+						newv, op := valueFn(oldv, true)
+						lockedMu = nil
+						switch op {
+						case DeleteOp:
+							// Deletion.
+							// First we update the hash, then the entry.
+							newmetaw := setByte(metaw, 0, idx)
+							atomic.StoreUint64(&b.meta, newmetaw)
+							atomic.StorePointer(&b.entries[idx], nil)
+							rootb.mu.Unlock()
+							table.addSize(bidx, -1)
+							// Might need to shrink the table if we left bucket empty.
+							if newmetaw == 0 {
+								m.resize(table, mapShrinkHint)
+							}
+							return oldv, false
+						case UpdateOp:
+							newe := new(entry[K, V])
+							newe.key = key
+							newe.value = newv
+							atomic.StorePointer(&b.entries[idx], unsafe.Pointer(newe))
+						case CancelOp:
+							newv = oldv
+						}
+						rootb.mu.Unlock()
+						return newv, true
+					}
+				}
+				markedw &= markedw - 1
+			}
+			if emptyb == nil {
+				// Search for empty entries (up to 5 per bucket).
+				emptyw := ^metaw & occupiedMetaMasked
+				if emptyw != 0 {
+					idx := firstMarkedByteIndex(emptyw)
+					emptyb = b
+					emptyidx = idx
+				}
+			}
+			if b.next == nil {
+				if emptyb == nil {
+					growThreshold := float64(tableLen) * entriesPerMapBucket * mapLoadFactor
+					if table.sumSize() > int64(growThreshold) {
+						// Need to grow the table. Then go for another attempt.
+						rootb.mu.Unlock()
+						m.resize(table, mapGrowHint)
+						table = nil
+						goto compute_attempt
+					}
+				}
+				var zeroV V
+				lockedMu = &rootb.mu
+				newValue, op := valueFn(zeroV, false)
+				lockedMu = nil
+				switch op {
+				case DeleteOp, CancelOp:
+					rootb.mu.Unlock()
+					return zeroV, false
+				default:
+					newe := new(entry[K, V])
+					newe.key = key
+					newe.value = newValue
+					if emptyb != nil {
+						// Insertion into an existing bucket.
+						// First we update meta, then the entry.
+						atomic.StoreUint64(&emptyb.meta, setByte(emptyb.meta, h2, emptyidx))
+						atomic.StorePointer(&emptyb.entries[emptyidx], unsafe.Pointer(newe))
+					} else {
+						// Insertion into a new bucket.
+						newb := new(bucketPadded)
+						newb.meta = setByte(0, h2, 0)
+						newb.entries[0] = unsafe.Pointer(newe)
+						atomic.StorePointer(&b.next, unsafe.Pointer(newb))
+					}
+					rootb.mu.Unlock()
+					table.addSize(bidx, 1)
+					return newValue, true
+				}
+			}
+			b = (*bucketPadded)(b.next)
+		}
+	}
+}
+
+// doComputeUnsafe is a defer-free variant of doCompute for internal
+// callbacks (LoadOrStore, LoadAndStore, LoadAndDelete) that cannot
+// panic or call runtime.Goexit.
+func (m *Map[K, V]) doComputeUnsafe(
+	key K,
+	valueFn func(oldValue V, loaded bool) (V, ComputeOp),
 	loadOp loadOp,
-	computeOnly bool,
 ) (V, bool) {
 	for {
 	compute_attempt:
@@ -625,7 +893,7 @@ func (m *Map[K, V]) doCompute(
 		h1 := h1(hash)
 		h2 := h2(hash)
 		h2w := broadcast(h2)
-		bidx := uint64(len(table.buckets)-1) & h1
+		bidx := uint64(tableLen-1) & h1
 		rootb := &table.buckets[bidx]
 
 		if loadOp != noLoadOp {
@@ -640,7 +908,7 @@ func (m *Map[K, V]) doCompute(
 					if eptr != nil {
 						e := (*entry[K, V])(eptr)
 						if e.key == key {
-							if loadOp == loadOrComputeOp {
+							if loadOp == loadOrStoreOp {
 								return e.value, true
 							}
 							break load
@@ -684,10 +952,6 @@ func (m *Map[K, V]) doCompute(
 					e := (*entry[K, V])(eptr)
 					if e.key == key {
 						// In-place update/delete.
-						// We get a copy of the value via an interface{} on each call,
-						// thus the live value pointers are unique. Otherwise atomic
-						// snapshot won't be correct in case of multiple Store calls
-						// using the same value.
 						oldv := e.value
 						newv, op := valueFn(oldv, true)
 						switch op {
@@ -703,21 +967,15 @@ func (m *Map[K, V]) doCompute(
 							if newmetaw == 0 {
 								m.resize(table, mapShrinkHint)
 							}
-							return oldv, !computeOnly
+							return oldv, true
 						case UpdateOp:
 							newe := new(entry[K, V])
 							newe.key = key
 							newe.value = newv
 							atomic.StorePointer(&b.entries[idx], unsafe.Pointer(newe))
-						case CancelOp:
-							newv = oldv
 						}
 						rootb.mu.Unlock()
-						if computeOnly {
-							// Compute expects the new value to be returned.
-							return newv, true
-						}
-						// LoadAndStore expects the old value to be returned.
+						// LoadOrStore and LoadAndStore expect the old value to be returned.
 						return oldv, true
 					}
 				}
@@ -733,34 +991,15 @@ func (m *Map[K, V]) doCompute(
 				}
 			}
 			if b.next == nil {
-				if emptyb != nil {
-					// Insertion into an existing bucket.
-					var zeroV V
-					newValue, op := valueFn(zeroV, false)
-					switch op {
-					case DeleteOp, CancelOp:
+				if emptyb == nil {
+					growThreshold := float64(tableLen) * entriesPerMapBucket * mapLoadFactor
+					if table.sumSize() > int64(growThreshold) {
+						// Need to grow the table. Then go for another attempt.
 						rootb.mu.Unlock()
-						return zeroV, false
-					default:
-						newe := new(entry[K, V])
-						newe.key = key
-						newe.value = newValue
-						// First we update meta, then the entry.
-						atomic.StoreUint64(&emptyb.meta, setByte(emptyb.meta, h2, emptyidx))
-						atomic.StorePointer(&emptyb.entries[emptyidx], unsafe.Pointer(newe))
-						rootb.mu.Unlock()
-						table.addSize(bidx, 1)
-						return newValue, computeOnly
+						m.resize(table, mapGrowHint)
+						goto compute_attempt
 					}
 				}
-				growThreshold := float64(tableLen) * entriesPerMapBucket * mapLoadFactor
-				if table.sumSize() > int64(growThreshold) {
-					// Need to grow the table. Then go for another attempt.
-					rootb.mu.Unlock()
-					m.resize(table, mapGrowHint)
-					goto compute_attempt
-				}
-				// Insertion into a new bucket.
 				var zeroV V
 				newValue, op := valueFn(zeroV, false)
 				switch op {
@@ -768,17 +1007,24 @@ func (m *Map[K, V]) doCompute(
 					rootb.mu.Unlock()
 					return zeroV, false
 				default:
-					// Create and append a bucket.
-					newb := new(bucketPadded)
-					newb.meta = setByte(0, h2, 0)
 					newe := new(entry[K, V])
 					newe.key = key
 					newe.value = newValue
-					newb.entries[0] = unsafe.Pointer(newe)
-					atomic.StorePointer(&b.next, unsafe.Pointer(newb))
+					if emptyb != nil {
+						// Insertion into an existing bucket.
+						// First we update meta, then the entry.
+						atomic.StoreUint64(&emptyb.meta, setByte(emptyb.meta, h2, emptyidx))
+						atomic.StorePointer(&emptyb.entries[emptyidx], unsafe.Pointer(newe))
+					} else {
+						// Insertion into a new bucket.
+						newb := new(bucketPadded)
+						newb.meta = setByte(0, h2, 0)
+						newb.entries[0] = unsafe.Pointer(newe)
+						atomic.StorePointer(&b.next, unsafe.Pointer(newb))
+					}
 					rootb.mu.Unlock()
 					table.addSize(bidx, 1)
-					return newValue, computeOnly
+					return newValue, false
 				}
 			}
 			b = (*bucketPadded)(b.next)
@@ -1102,10 +1348,15 @@ func transferBucketUnsafe[K comparable, V any](
 // It is safe to modify the map while iterating it, including entry
 // creation, modification and deletion. However, the concurrent
 // modification rule apply, i.e. the changes may be not reflected
-// in the subsequently iterated entries.
+// in the subsequently iterated entries. The map may be modified
+// from f as well: f is called with no locks held.
+//
+// To delete the entries that match a condition, consider using
+// [Map.DeleteMatching], which checks and deletes each entry
+// atomically.
 //
 // For a faster, lock-free alternative with relaxed consistency
-// guarantees, see [RangeRelaxed].
+// guarantees, see [Map.RangeRelaxed].
 func (m *Map[K, V]) Range(f func(key K, value V) bool) {
 	// Pre-allocate array big enough to fit entries for most hash tables.
 	bentries := make([]*entry[K, V], 0, 16*entriesPerMapBucket)
@@ -1141,12 +1392,12 @@ func (m *Map[K, V]) Range(f func(key K, value V) bool) {
 	}
 }
 
-// All is similar to [Range], but returns an [iter.Seq2], so is compatible with
-// Go 1.23+ iterators. All of the same caveats and behaviour from [Range] apply
+// All is similar to [Map.Range], but returns an [iter.Seq2], so is compatible with
+// Go 1.23+ iterators. All of the same caveats and behaviour from [Map.Range] apply
 // to All.
 //
 // For a faster, lock-free alternative with relaxed consistency
-// guarantees, see [AllRelaxed].
+// guarantees, see [Map.AllRelaxed].
 func (m *Map[K, V]) All() iter.Seq2[K, V] {
 	return m.Range
 }
@@ -1154,7 +1405,7 @@ func (m *Map[K, V]) All() iter.Seq2[K, V] {
 // RangeRelaxed calls f sequentially for each key and value present
 // in the map. If f returns false, range stops the iteration.
 //
-// RangeRelaxed is a faster, lock-free alternative to [Range]. Unlike
+// RangeRelaxed is a faster, lock-free alternative to [Map.Range]. Unlike
 // Range, it does not acquire bucket locks and does not allocate memory
 // for entry snapshots. Instead, it reads entries directly using atomic
 // loads.
@@ -1162,7 +1413,7 @@ func (m *Map[K, V]) All() iter.Seq2[K, V] {
 // RangeRelaxed does not necessarily correspond to any consistent
 // snapshot of the Map's contents: if the value for any key is stored
 // or deleted concurrently, RangeRelaxed may reflect any mapping for
-// that key from any point during the RangeRelaxed call. Unlike [Range],
+// that key from any point during the RangeRelaxed call. Unlike [Map.Range],
 // the same key may be visited more than once if it is concurrently
 // deleted and re-inserted during the iteration.
 //
@@ -1172,7 +1423,7 @@ func (m *Map[K, V]) All() iter.Seq2[K, V] {
 // in the subsequently iterated entries.
 //
 // For stronger consistency guarantees where each key is visited at
-// most once, see [Range].
+// most once, see [Map.Range].
 func (m *Map[K, V]) RangeRelaxed(f func(key K, value V) bool) {
 	table := m.table.Load()
 	for i := range table.buckets {
@@ -1200,12 +1451,12 @@ func (m *Map[K, V]) RangeRelaxed(f func(key K, value V) bool) {
 	}
 }
 
-// AllRelaxed is similar to [RangeRelaxed], but returns an [iter.Seq2],
+// AllRelaxed is similar to [Map.RangeRelaxed], but returns an [iter.Seq2],
 // so is compatible with Go 1.23+ iterators. All of the same caveats
-// and behaviour from [RangeRelaxed] apply to AllRelaxed.
+// and behaviour from [Map.RangeRelaxed] apply to AllRelaxed.
 //
 // For stronger consistency guarantees where each key is visited at
-// most once, see [All].
+// most once, see [Map.All].
 func (m *Map[K, V]) AllRelaxed() iter.Seq2[K, V] {
 	return m.RangeRelaxed
 }
@@ -1240,8 +1491,22 @@ func (m *Map[K, V]) AllRelaxed() iter.Seq2[K, V] {
 func (m *Map[K, V]) DeleteMatching(f func(key K, value V) (delete, stop bool)) int {
 	var totalDeleted int
 	var anyBucketEmptied bool
+	var (
+		table         *mapTable[K, V]
+		lockedMu      *sync.Mutex
+		lockedBidx    uint64
+		bucketDeleted int
+	)
+	defer func() {
+		if lockedMu != nil {
+			lockedMu.Unlock()
+			if bucketDeleted > 0 {
+				table.addSize(lockedBidx, -bucketDeleted)
+			}
+		}
+	}()
 delete_loop_attempt:
-	table := m.table.Load()
+	table = m.table.Load()
 	for bidx := range table.buckets {
 		rootb := &table.buckets[bidx]
 		rootb.mu.Lock()
@@ -1259,7 +1524,9 @@ delete_loop_attempt:
 			goto delete_loop_attempt
 		}
 
-		var bucketDeleted int
+		lockedBidx = uint64(bidx)
+		bucketDeleted = 0
+		lockedMu = &rootb.mu
 		b := rootb
 		for {
 			for i := range entriesPerMapBucket {
@@ -1279,6 +1546,7 @@ delete_loop_attempt:
 						}
 					}
 					if stop {
+						lockedMu = nil
 						rootb.mu.Unlock()
 						totalDeleted += bucketDeleted
 						if bucketDeleted > 0 {
@@ -1296,6 +1564,7 @@ delete_loop_attempt:
 			}
 			b = (*bucketPadded)(b.next)
 		}
+		lockedMu = nil
 		rootb.mu.Unlock()
 		if bucketDeleted > 0 {
 			totalDeleted += bucketDeleted
@@ -1318,6 +1587,11 @@ func (m *Map[K, V]) Clear() {
 }
 
 // Size returns current size of the map.
+//
+// Size doesn't iterate over the map, so its cost doesn't depend on
+// the number of entries. When the map is modified concurrently, the
+// result is an estimate that may not account for the modifications
+// in progress.
 func (m *Map[K, V]) Size() int {
 	return int(m.table.Load().sumSize())
 }
