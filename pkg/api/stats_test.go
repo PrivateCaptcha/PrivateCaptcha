@@ -36,6 +36,26 @@ func TestAPIStatsExport(t *testing.T) {
 	propertySegment := fmt.Sprintf("/property/%s", server.IDHasher.Encrypt(int(property.ID)))
 	propertyPath := orgPath + propertySegment
 
+	type statsPoint struct {
+		Timestamp string `json:"timestamp"`
+		Requested *int   `json:"requested"`
+		Verified  *int   `json:"verified"`
+		Failed    *int   `json:"failed"`
+	}
+	t.Run("Empty", func(t *testing.T) {
+		for _, path := range []string{propertyPath, orgPath} {
+			data, meta, err := requestResponseAPISuite[[]statsPoint](ctx, nil, http.MethodGet, path+"/stats/7d", apiKey)
+			if err != nil || !meta.Code.Success() || data == nil || len(data) != 0 {
+				t.Fatalf("%s: expected an empty array, got %#v, %v, %v", path, data, meta, err)
+			}
+		}
+		for _, tag := range []string{"property_stats_period", "org_stats_period"} {
+			if err := timeSeries.DropCache(ctx, tag); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+
 	recent := time.Now().UTC().Truncate(time.Hour).Add(-35 * time.Minute)
 	earlier := recent.Add(-time.Hour)
 	lastWeek := recent.AddDate(0, 0, -10)
@@ -85,35 +105,35 @@ func TestAPIStatsExport(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	type statsSeries = []map[string]int
-	type propertyStats struct {
-		Requested statsSeries `json:"requested"`
-		Verified  statsSeries `json:"verified"`
-		Failed    statsSeries `json:"failed"`
+	type counts struct {
+		requested int
+		verified  int
+		failed    int
 	}
-	checkSeries := func(t *testing.T, series statsSeries, want map[string]int) {
+	checkSeries := func(t *testing.T, series []statsPoint, property bool, want map[string]counts) {
 		t.Helper()
-		if series == nil {
-			t.Fatal("expected a JSON array")
-		}
-		got := make(map[string]int)
+		got := make(map[string]counts)
 		var previous string
 		for _, point := range series {
-			if len(point) != 1 {
-				t.Fatalf("expected one timestamp per point, got %v", point)
+			timestamp := point.Timestamp
+			date, err := time.Parse(time.RFC3339, timestamp)
+			if err != nil || date.UTC().Format(time.RFC3339) != timestamp {
+				t.Fatalf("expected a UTC RFC3339 timestamp, got %q", timestamp)
 			}
-			for timestamp, value := range point {
-				date, err := time.Parse(time.RFC3339, timestamp)
-				if err != nil || date.UTC().Format(time.RFC3339) != timestamp {
-					t.Fatalf("expected a UTC RFC3339 timestamp, got %q", timestamp)
-				}
-				if timestamp <= previous {
-					t.Fatalf("timestamps out of order: %s then %s", previous, timestamp)
-				}
-				previous = timestamp
-				if value != 0 {
-					got[timestamp] = value
-				}
+			if timestamp <= previous {
+				t.Fatalf("timestamps out of order: %s then %s", previous, timestamp)
+			}
+			previous = timestamp
+			if point.Requested == nil || (point.Verified != nil) != property || (point.Failed != nil) != property {
+				t.Fatalf("unexpected fields for property=%t: %+v", property, point)
+			}
+			c := counts{requested: *point.Requested}
+			if property {
+				c.verified = *point.Verified
+				c.failed = *point.Failed
+			}
+			if c != (counts{}) {
+				got[timestamp] = c
 			}
 		}
 		if !maps.Equal(got, want) {
@@ -135,25 +155,34 @@ func TestAPIStatsExport(t *testing.T) {
 				return ts.Format(time.RFC3339)
 			}
 
-			stats, meta, err := requestResponseAPISuite[propertyStats](ctx, nil, http.MethodGet, propertyPath+"/stats/"+period, apiKey)
+			stats, meta, err := requestResponseAPISuite[[]statsPoint](ctx, nil, http.MethodGet, propertyPath+"/stats/"+period, apiKey)
 			if err != nil || !meta.Code.Success() {
 				t.Fatalf("property stats failed: %v, %v", meta, err)
 			}
-			totals, meta, err := requestResponseAPISuite[statsSeries](ctx, nil, http.MethodGet, orgPath+"/stats/"+period, apiKey)
+			totals, meta, err := requestResponseAPISuite[[]statsPoint](ctx, nil, http.MethodGet, orgPath+"/stats/"+period, apiKey)
 			if err != nil || !meta.Code.Success() {
 				t.Fatalf("organization stats failed: %v, %v", meta, err)
 			}
-			wantRequested := map[string]int{bucket(recent): 1}
-			wantOrg := map[string]int{bucket(recent): 2}
-			wantOrg[bucket(earlier)]++
-			if period == "30d" || period == "1y" {
-				wantRequested[bucket(lastWeek)]++
-				wantOrg[bucket(lastWeek)]++
+			wantProperty := map[string]counts{
+				bucket(recent): {
+					requested: 1,
+					verified:  2,
+					failed:    3,
+				},
 			}
-			checkSeries(t, stats.Requested, wantRequested)
-			checkSeries(t, stats.Verified, map[string]int{bucket(recent): 2})
-			checkSeries(t, stats.Failed, map[string]int{bucket(recent): 3})
-			checkSeries(t, totals, wantOrg)
+			wantOrg := map[string]counts{bucket(recent): {requested: 2}}
+			addRequest := func(series map[string]counts, ts time.Time) {
+				c := series[bucket(ts)]
+				c.requested++
+				series[bucket(ts)] = c
+			}
+			addRequest(wantOrg, earlier)
+			if period == "30d" || period == "1y" {
+				addRequest(wantProperty, lastWeek)
+				addRequest(wantOrg, lastWeek)
+			}
+			checkSeries(t, stats, true, wantProperty)
+			checkSeries(t, totals, false, wantOrg)
 		})
 	}
 

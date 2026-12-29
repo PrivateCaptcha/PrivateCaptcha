@@ -691,23 +691,14 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 		stats = nil
 	}
 	response := PropertyStatsResponse{
-		Requested: make([]*PropertyStatsPoint, len(stats)),
-		Verified:  make([]*PropertyStatsPoint, len(stats)),
-		Failed:    make([]*PropertyStatsPoint, len(stats)),
+		Data: make([]PropertyStatsPoint, len(stats)),
 	}
 	for i, st := range stats {
-		date := st.Timestamp.Unix()
-		response.Requested[i] = &PropertyStatsPoint{
-			Date:  date,
-			Value: st.RequestsCount,
-		}
-		response.Verified[i] = &PropertyStatsPoint{
-			Date:  date,
-			Value: st.VerifiesCount,
-		}
-		response.Failed[i] = &PropertyStatsPoint{
-			Date:  date,
-			Value: st.FailedVerifiesCount,
+		response.Data[i] = PropertyStatsPoint{
+			Timestamp: st.Timestamp.Unix(),
+			Requested: st.RequestsCount,
+			Verified:  st.VerifiesCount,
+			Failed:    st.FailedVerifiesCount,
 		}
 	}
 

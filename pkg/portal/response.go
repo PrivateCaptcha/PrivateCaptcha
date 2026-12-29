@@ -4,15 +4,15 @@ import "github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 
 //easyjson:json
 type PropertyStatsPoint struct {
-	Date  int64 `json:"x"`
-	Value int   `json:"y"`
+	Timestamp int64 `json:"timestamp"`
+	Requested int   `json:"requested"`
+	Verified  int   `json:"verified"`
+	Failed    int   `json:"failed"`
 }
 
 //easyjson:json
 type PropertyStatsResponse struct {
-	Requested []*PropertyStatsPoint `json:"requested"`
-	Verified  []*PropertyStatsPoint `json:"verified"`
-	Failed    []*PropertyStatsPoint `json:"failed"`
+	Data []PropertyStatsPoint `json:"data"`
 }
 
 //easyjson:json
@@ -30,7 +30,11 @@ type PropertyRequesterStatsResponse struct {
 	UniqueClients  uint64                 `json:"uniqueClients"`
 }
 
-type FormStatsPoint = PropertyStatsPoint
+//easyjson:json
+type FormStatsPoint struct {
+	Date  int64 `json:"x"`
+	Value int   `json:"y"`
+}
 
 //easyjson:json
 type FormStatsResponse struct {

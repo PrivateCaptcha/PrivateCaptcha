@@ -1059,37 +1059,33 @@ func TestGetPropertyStats(t *testing.T) {
 				t.Fatalf("Unexpected status code %v for period %s", resp.StatusCode, p.endpoint)
 			}
 
-			var stats struct {
-				Requested []*PropertyStatsPoint
-				Verified  []*PropertyStatsPoint
-				Failed    []*PropertyStatsPoint
-				UserAgent json.RawMessage
+			type point struct {
+				Timestamp int64 `json:"timestamp"`
+				Requested int   `json:"requested"`
+				Verified  int   `json:"verified"`
+				Failed    int   `json:"failed"`
 			}
-			if err := json.NewDecoder(resp.Body).Decode(&stats); err != nil {
+			var stats struct {
+				Data []point `json:"data"`
+			}
+			decoder := json.NewDecoder(resp.Body)
+			decoder.DisallowUnknownFields()
+			if err := decoder.Decode(&stats); err != nil {
 				t.Fatalf("Failed to decode response for period %s: %v", p.endpoint, err)
 			}
-			if len(stats.UserAgent) != 0 {
-				t.Fatal("main chart response must not include the user agent breakdown")
-			}
 
-			// All periods should have data since records are recent and included in all periods
-			if len(stats.Requested) == 0 {
-				t.Errorf("Expected requested data but got none for %s period", p.endpoint)
-			}
-
-			if len(stats.Verified) != len(stats.Requested) || len(stats.Failed) != len(stats.Requested) {
-				t.Fatalf("mismatched bucket counts: requested %d, verified %d, failed %d",
-					len(stats.Requested), len(stats.Verified), len(stats.Failed))
+			if len(stats.Data) == 0 {
+				t.Fatalf("Expected data but got none for %s period", p.endpoint)
 			}
 
 			var totalRequested, totalVerified, totalFailed int
-			for i, pt := range stats.Requested {
-				if stats.Verified[i].Date != pt.Date || stats.Failed[i].Date != pt.Date {
-					t.Fatalf("misaligned verification timestamps at bucket %d", i)
+			for i, pt := range stats.Data {
+				if i > 0 && pt.Timestamp <= stats.Data[i-1].Timestamp {
+					t.Fatalf("timestamps out of order at bucket %d", i)
 				}
-				totalRequested += pt.Value
-				totalVerified += stats.Verified[i].Value
-				totalFailed += stats.Failed[i].Value
+				totalRequested += pt.Requested
+				totalVerified += pt.Verified
+				totalFailed += pt.Failed
 			}
 
 			if totalRequested != 2 {
@@ -1106,13 +1102,13 @@ func TestGetPropertyStats(t *testing.T) {
 
 			if p.period == common.TimePeriodToday {
 				verifyOnlyBucket := verifyOnlyTime.Truncate(time.Hour).Unix()
-				i := slices.IndexFunc(stats.Requested, func(pt *PropertyStatsPoint) bool { return pt.Date == verifyOnlyBucket })
+				i := slices.IndexFunc(stats.Data, func(pt point) bool { return pt.Timestamp == verifyOnlyBucket })
 				if i < 0 {
 					t.Fatal("missing verify-only bucket")
 				}
-				if stats.Requested[i].Value != 0 || stats.Verified[i].Value != 1 || stats.Failed[i].Value != 2 {
+				if pt := stats.Data[i]; pt.Requested != 0 || pt.Verified != 1 || pt.Failed != 2 {
 					t.Errorf("verify-only bucket: got %d requested, %d verified, %d failed, want 0, 1, 2",
-						stats.Requested[i].Value, stats.Verified[i].Value, stats.Failed[i].Value)
+						pt.Requested, pt.Verified, pt.Failed)
 				}
 			}
 
@@ -1127,21 +1123,13 @@ func TestGetPropertyStats(t *testing.T) {
 					minBuckets = int(lastDay.Sub(firstDay)/day) + 1
 					maxBuckets = minBuckets
 				}
-				for _, pt := range stats.Requested {
-					if pt.Date%secondsPerDay != 0 {
-						t.Errorf("Week requested bucket %d not aligned to UTC midnight", pt.Date)
+				for _, pt := range stats.Data {
+					if pt.Timestamp%secondsPerDay != 0 {
+						t.Errorf("Week bucket %d not aligned to UTC midnight", pt.Timestamp)
 					}
 				}
-				for _, pt := range stats.Verified {
-					if pt.Date%secondsPerDay != 0 {
-						t.Errorf("Week verified bucket %d not aligned to UTC midnight", pt.Date)
-					}
-				}
-				if n := len(stats.Requested); n < minBuckets || n > maxBuckets {
-					t.Errorf("Week requested bucket count = %d, want %d-%d daily buckets", n, minBuckets, maxBuckets)
-				}
-				if n := len(stats.Verified); n < minBuckets || n > maxBuckets {
-					t.Errorf("Week verified bucket count = %d, want %d-%d daily buckets", n, minBuckets, maxBuckets)
+				if n := len(stats.Data); n < minBuckets || n > maxBuckets {
+					t.Errorf("Week bucket count = %d, want %d-%d daily buckets", n, minBuckets, maxBuckets)
 				}
 			}
 		})
@@ -1358,12 +1346,12 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			var stats struct {
 				Browsers, OSes, Devices []bucket
 				UniqueClients           uint64
-				Requested, Verified     json.RawMessage
+				Data                    json.RawMessage
 			}
 			if err := json.Unmarshal(w.Body.Bytes(), &stats); err != nil {
 				t.Fatal(err)
 			}
-			if len(stats.Requested) != 0 || len(stats.Verified) != 0 {
+			if len(stats.Data) != 0 {
 				t.Error("breakdown response must not include the main chart data")
 			}
 			if stats.UniqueClients != tc.uniqueClients {
@@ -1411,9 +1399,11 @@ func TestGetPropertyUserAgentStats(t *testing.T) {
 			t.Fatalf("expected available breakdown on main chart cache miss, got %+v", breakdown)
 		}
 
-		var main PropertyStatsResponse
+		var main struct {
+			Data []json.RawMessage `json:"data"`
+		}
 		get(common.StatsEndpoint, &main)
-		if len(main.Requested) != 0 || len(main.Verified) != 0 || len(main.Failed) != 0 {
+		if main.Data == nil || len(main.Data) != 0 {
 			t.Fatalf("expected an empty main chart, got %+v", main)
 		}
 		get(common.UserAgentStatsEndpoint, &breakdown)

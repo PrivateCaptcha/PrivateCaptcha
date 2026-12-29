@@ -210,9 +210,7 @@ func stubPropertyStatsPeriod(period string) (points, shift int) {
 func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
 	if previewWithoutData(r) {
 		common.SendJSONResponse(r.Context(), w, &portal.PropertyStatsResponse{
-			Requested: []*portal.PropertyStatsPoint{},
-			Verified:  []*portal.PropertyStatsPoint{},
-			Failed:    []*portal.PropertyStatsPoint{},
+			Data: []portal.PropertyStatsPoint{},
 		})
 		return
 	}
@@ -227,33 +225,20 @@ func stubPropertyStatsHandler(w http.ResponseWriter, r *http.Request) {
 		now = time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
 		timestamp = func(i int) time.Time { return now.AddDate(0, -i, 0) }
 	}
-	requested := make([]*portal.PropertyStatsPoint, 0, points)
-	verified := make([]*portal.PropertyStatsPoint, 0, points)
-	failed := make([]*portal.PropertyStatsPoint, 0, points)
+	data := make([]portal.PropertyStatsPoint, points)
 	// Shuffle the counts so the chart varies while its total still matches the user-agent breakdown.
 	for i, sample := range randv2.Perm(points) {
-		date := timestamp(points - 1 - i).Unix()
 		count := (sample + 1) * 5 * (1 + shift)
 		verifyPercent := 70 + randv2.IntN(21)
-		requested = append(requested, &portal.PropertyStatsPoint{
-			Date:  date,
-			Value: count,
-		})
-		verified = append(verified, &portal.PropertyStatsPoint{
-			Date:  date,
-			Value: count * verifyPercent / 100,
-		})
-		failed = append(failed, &portal.PropertyStatsPoint{
-			Date:  date,
-			Value: count * randv2.IntN(11) / 100,
-		})
+		data[i] = portal.PropertyStatsPoint{
+			Timestamp: timestamp(points - 1 - i).Unix(),
+			Requested: count,
+			Verified:  count * verifyPercent / 100,
+			Failed:    count * randv2.IntN(11) / 100,
+		}
 	}
 
-	common.SendJSONResponse(r.Context(), w, &portal.PropertyStatsResponse{
-		Requested: requested,
-		Verified:  verified,
-		Failed:    failed,
-	})
+	common.SendJSONResponse(r.Context(), w, &portal.PropertyStatsResponse{Data: data})
 }
 
 func stubPropertyUserAgentStatsHandler(w http.ResponseWriter, r *http.Request) {

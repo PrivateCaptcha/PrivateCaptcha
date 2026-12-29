@@ -444,7 +444,7 @@ paths:
                   meta:
                     $ref: "#/components/schemas/ResponseMetadata"
                   data:
-                    $ref: "#/components/schemas/PuzzleStatsSeries"
+                    $ref: "#/components/schemas/OrgPuzzleStats"
         "400":
           description: Invalid API key format or unsupported period
         "403":
@@ -673,12 +673,13 @@ paths:
           content:
             application/json:
               schema:
-                allOf:
-                  - $ref: "#/components/schemas/APIResponse"
-                  - type: object
-                    properties:
-                      data:
-                        $ref: "#/components/schemas/PropertyPuzzleStats"
+                type: object
+                required: [meta, data]
+                properties:
+                  meta:
+                    $ref: "#/components/schemas/ResponseMetadata"
+                  data:
+                    $ref: "#/components/schemas/PropertyPuzzleStats"
         "400":
           description: Invalid API key format or unsupported period
         "403":
@@ -696,33 +697,59 @@ components:
       name: period
       in: path
       required: true
+      description: Buckets are hourly for 24h, daily for 7d and 30d, and monthly for 1y.
       schema:
         type: string
         enum: [24h, 7d, 30d, 1y]
   schemas:
-    PuzzleStatsSeries:
+    PuzzleStatsTimestamp:
+      type: string
+      format: date-time
+      description: Start of the time bucket in UTC (RFC3339).
+    OrgPuzzleStats:
       type: array
-      description: Chronological counts. Each object has one UTC RFC3339 key marking the start of the bucket. Buckets are hourly for 24h, daily for 7d and 30d, and monthly for 1y. An empty series is returned as an empty array.
+      description: Request totals in chronological order. Returns an empty array when there are no requests.
       items:
         type: object
-        minProperties: 1
-        maxProperties: 1
-        additionalProperties:
-          type: integer
-          minimum: 0
+        required: [timestamp, requested]
+        properties:
+          timestamp:
+            $ref: "#/components/schemas/PuzzleStatsTimestamp"
+          requested:
+            type: integer
+            minimum: 0
       example:
-        - "2026-06-10T12:00:00Z": 42
-        - "2026-06-10T13:00:00Z": 18
+        - timestamp: "2026-06-10T12:00:00Z"
+          requested: 42
     PropertyPuzzleStats:
-      type: object
-      required: [requested, verified, failed]
-      properties:
-        requested:
-          $ref: "#/components/schemas/PuzzleStatsSeries"
-        verified:
-          $ref: "#/components/schemas/PuzzleStatsSeries"
-        failed:
-          $ref: "#/components/schemas/PuzzleStatsSeries"
+      type: array
+      description: Counts in chronological order. Returns an empty array when there are no requests or verifications.
+      items:
+        type: object
+        required: [timestamp, requested, verified, failed]
+        properties:
+          timestamp:
+            $ref: "#/components/schemas/PuzzleStatsTimestamp"
+          requested:
+            type: integer
+            minimum: 0
+          verified:
+            type: integer
+            minimum: 0
+            description: Successful verifications during this bucket.
+          failed:
+            type: integer
+            minimum: 0
+            description: Failed verifications during this bucket.
+      example:
+        - timestamp: "2026-06-10T12:00:00Z"
+          requested: 18
+          verified: 15
+          failed: 2
+        - timestamp: "2026-06-10T13:00:00Z"
+          requested: 0
+          verified: 1
+          failed: 0
     SiteVerifyResponse:
       type: object
       required:

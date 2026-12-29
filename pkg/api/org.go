@@ -143,9 +143,12 @@ func (s *Server) getOrgStats(w http.ResponseWriter, r *http.Request) {
 	for _, point := range stats.Points {
 		totals[point.Timestamp.UTC().Format(time.RFC3339)] += point.RequestsCount
 	}
-	data := make([]apiStatsPoint, 0, len(totals))
+	data := make([]apiOrgStatsPoint, 0, len(totals))
 	for _, timestamp := range slices.Sorted(maps.Keys(totals)) {
-		data = append(data, apiStatsPoint{timestamp: totals[timestamp]})
+		data = append(data, apiOrgStatsPoint{
+			Timestamp: timestamp,
+			Requested: totals[timestamp],
+		})
 	}
 	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: data}, w, common.NoCacheHeaders)
 }

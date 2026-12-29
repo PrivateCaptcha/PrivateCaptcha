@@ -145,10 +145,14 @@ type apiPropertyOutput struct {
 	AllowLocalhost           bool   `json:"allow_localhost,omitempty"`
 }
 
-type apiStatsPoint map[string]int
+type apiOrgStatsPoint struct {
+	Timestamp string `json:"timestamp"`
+	Requested int    `json:"requested"`
+}
 
-type apiPropertyStatsOutput struct {
-	Requested []apiStatsPoint `json:"requested"`
-	Verified  []apiStatsPoint `json:"verified"`
-	Failed    []apiStatsPoint `json:"failed"`
+type apiPropertyStatsPoint struct {
+	Timestamp string `json:"timestamp"`
+	Requested int    `json:"requested"`
+	Verified  int    `json:"verified"`
+	Failed    int    `json:"failed"`
 }

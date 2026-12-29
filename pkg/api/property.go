@@ -1279,16 +1279,14 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 	if !common.HasPropertyStatsData(stats) {
 		stats = nil
 	}
-	data := apiPropertyStatsOutput{
-		Requested: make([]apiStatsPoint, len(stats)),
-		Verified:  make([]apiStatsPoint, len(stats)),
-		Failed:    make([]apiStatsPoint, len(stats)),
-	}
+	data := make([]apiPropertyStatsPoint, len(stats))
 	for i, point := range stats {
-		timestamp := point.Timestamp.UTC().Format(time.RFC3339)
-		data.Requested[i] = apiStatsPoint{timestamp: point.RequestsCount}
-		data.Verified[i] = apiStatsPoint{timestamp: point.VerifiesCount}
-		data.Failed[i] = apiStatsPoint{timestamp: point.FailedVerifiesCount}
+		data[i] = apiPropertyStatsPoint{
+			Timestamp: point.Timestamp.UTC().Format(time.RFC3339),
+			Requested: point.RequestsCount,
+			Verified:  point.VerifiesCount,
+			Failed:    point.FailedVerifiesCount,
+		}
 	}
 	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: data}, w, common.NoCacheHeaders)
 }

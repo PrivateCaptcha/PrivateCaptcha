@@ -190,11 +190,9 @@
 
     function chartComponent() {
         const setChartData = (element, data, period) => {
-            const rows = data.requested.map((point, i) => ({
-                date: new Date(point.x * 1000),
-                requested: point.y,
-                verified: data.verified[i].y,
-                failed: data.failed?.[i]?.y ?? 0,
+            const rows = data.map(point => ({
+                ...point,
+                date: new Date(point.timestamp * 1000),
             }));
             const { chartElement, width, height } = createReportChart(element, 45);
             const x = d3.scaleBand().range([0, width]).padding(0.1).domain(rows.map(row => row.date));
@@ -234,9 +232,9 @@
                 // Start the main request first. Its response determines whether to show breakdown results.
                 const requests = fetchPropertyStats(this.$refs.chart.dataset.statsUrl, period, signal);
                 const breakdown = fetchPropertyStats(this.$refs.breakdown.dataset.statsUrl, period, signal);
-                const data = await requests;
+                const data = (await requests)?.data;
                 if (signal.aborted) return;
-                this.hasChartData = Boolean(data?.requested?.length && data.verified?.length === data.requested.length);
+                this.hasChartData = Array.isArray(data) && data.length > 0;
                 this.isBreakdownLoading = this.hasChartData;
                 this.isLoading = false;
                 if (!this.hasChartData) {
@@ -263,8 +261,8 @@
             },
             renderRequestsChart(data, period) {
                 setChartData(this.$refs.chart, data, period);
-                const requestedSum = d3.sum(data.requested, item => item.y);
-                const verifiedSum = d3.sum(data.verified, item => item.y);
+                const requestedSum = d3.sum(data, row => row.requested);
+                const verifiedSum = d3.sum(data, row => row.verified);
                 this.challengesRequested = compactCount(requestedSum);
                 this.challengesVerified = compactCount(verifiedSum);
                 this.csrRate = verificationRate(verifiedSum, requestedSum);
