@@ -93,17 +93,6 @@ type RequesterStat struct {
 	GroupCount   uint64  `json:"-"`
 }
 
-func RequesterGroupCounts(rows []RequesterStat) (clients, networks uint64) {
-	for _, row := range rows {
-		if row.Network == "" {
-			clients = row.GroupCount
-		} else {
-			networks = row.GroupCount
-		}
-	}
-	return clients, networks
-}
-
 type OrgPropertyTimePeriodStat struct {
 	PropertyID    int32
 	Timestamp     time.Time

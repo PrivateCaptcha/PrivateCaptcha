@@ -689,47 +689,6 @@ paths:
           description: Statistics are temporarily unavailable
       security:
         - ApiKeyAuth: []
-  /org/{org_id}/property/{property_id}/reqstats/{period}:
-    get:
-      tags:
-        - properties
-      summary: Export property requester statistics
-      description: Enterprise only. Requires a Portal API key. Returns up to five top browser and OS groups and five top network groups, with total distinct group counts. Uses published statistics for completed UTC puzzle expiration days. The 24h period covers the previous UTC day.
-      operationId: get-property-requester-stats
-      parameters:
-        - name: org_id
-          in: path
-          required: true
-          schema:
-            type: string
-        - name: property_id
-          in: path
-          required: true
-          schema:
-            type: string
-        - $ref: "#/components/parameters/StatsPeriod"
-      responses:
-        "200":
-          description: Property requester statistics
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: "#/components/schemas/APIResponse"
-                  - type: object
-                    properties:
-                      data:
-                        $ref: "#/components/schemas/PropertyRequesterStats"
-        "400":
-          description: Invalid API key format or unsupported period
-        "403":
-          description: API key not found or user does not have access to this property in this organization
-        "429":
-          description: API key rate limited
-        "503":
-          description: Statistics are temporarily unavailable
-      security:
-        - ApiKeyAuth: []
 
 components:
   parameters:
@@ -764,42 +723,6 @@ components:
           $ref: "#/components/schemas/PuzzleStatsSeries"
         failed:
           $ref: "#/components/schemas/PuzzleStatsSeries"
-    PropertyRequesterStats:
-      type: object
-      required: [requesters, uniqueClients, uniqueNetworks]
-      properties:
-        requesters:
-          type: array
-          items:
-            type: object
-            required: [issued, verified, requestShare]
-            properties:
-              os:
-                type: string
-              browser:
-                type: string
-              browserMajor:
-                type: integer
-              network:
-                type: string
-                description: Aggregated network in CIDR notation.
-                example: "192.0.0.0/16"
-              issued:
-                type: integer
-                minimum: 0
-              verified:
-                type: integer
-                minimum: 0
-              requestShare:
-                type: number
-                minimum: 0
-                maximum: 1
-        uniqueClients:
-          type: integer
-          minimum: 0
-        uniqueNetworks:
-          type: integer
-          minimum: 0
     SiteVerifyResponse:
       type: object
       required:

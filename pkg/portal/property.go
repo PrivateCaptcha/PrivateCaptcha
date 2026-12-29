@@ -755,7 +755,9 @@ func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Request) {
-	if _, ok := common.PeriodFromPath(r); !ok {
+	switch r.PathValue(common.ParamPeriod) {
+	case PeriodEndpointToday, PeriodEndpointWeek, PeriodEndpointMonth, PeriodEndpointYear:
+	default:
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
@@ -775,7 +777,13 @@ func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	response := PropertyRequesterStatsResponse{Requesters: rows}
-	response.UniqueClients, response.UniqueNetworks = common.RequesterGroupCounts(rows)
+	for _, row := range rows {
+		if row.Network == "" {
+			response.UniqueClients = row.GroupCount
+		} else {
+			response.UniqueNetworks = row.GroupCount
+		}
+	}
 	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
 }
 

@@ -152,9 +152,3 @@ type apiPropertyStatsOutput struct {
 	Verified  []apiStatsPoint `json:"verified"`
 	Failed    []apiStatsPoint `json:"failed"`
 }
-
-type apiPropertyRequesterStatsOutput struct {
-	Requesters     []common.RequesterStat `json:"requesters"`
-	UniqueClients  uint64                 `json:"uniqueClients"`
-	UniqueNetworks uint64                 `json:"uniqueNetworks"`
-}

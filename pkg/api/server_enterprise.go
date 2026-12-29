@@ -57,8 +57,6 @@ func (s *Server) setupEnterprise(rg *common.RouteGenerator, publicChain alice.Ch
 	rg.Handle(rg.Get(common.OrgEndpoint, arg(common.ParamOrg), common.PropertyEndpoint, arg(common.ParamProperty)), portalAPIChain, http.HandlerFunc(s.getOrgProperty))
 	rg.Handle(rg.Get(common.OrgEndpoint, arg(common.ParamOrg), common.PropertyEndpoint, arg(common.ParamProperty), common.StatsEndpoint, arg(common.ParamPeriod)),
 		portalAPIChain, http.HandlerFunc(s.getPropertyStats))
-	rg.Handle(rg.Get(common.OrgEndpoint, arg(common.ParamOrg), common.PropertyEndpoint, arg(common.ParamProperty), common.RequesterStatsEndpoint, arg(common.ParamPeriod)),
-		portalAPIChain, http.HandlerFunc(s.getPropertyRequesterStats))
 }
 
 func (s *Server) RegisterTaskHandlers(ctx context.Context) {

@@ -1292,34 +1292,3 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: data}, w, common.NoCacheHeaders)
 }
-
-func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Request) {
-	property := s.requestReadableProperty(w, r)
-	if property == nil {
-		return
-	}
-	period, ok := common.PeriodFromPath(r)
-	if !ok {
-		s.sendHTTPErrorResponse(db.ErrInvalidInput, w)
-		return
-	}
-
-	ctx := r.Context()
-	rows, err := s.TimeSeries.RetrievePropertyRequesterStats(ctx, property.OrgOwnerID.Int32, property.OrgID.Int32, property.ID, period)
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to retrieve property requester stats", "propertyID", property.ID, common.ErrAttr(err))
-		s.sendHTTPErrorResponse(err, w)
-		return
-	}
-
-	if rows == nil {
-		rows = []common.RequesterStat{}
-	}
-	clients, networks := common.RequesterGroupCounts(rows)
-	data := apiPropertyRequesterStatsOutput{
-		Requesters:     rows,
-		UniqueClients:  clients,
-		UniqueNetworks: networks,
-	}
-	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: data}, w, common.NoCacheHeaders)
-}

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
-	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/db"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
 	dbtest "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/tests"
 )
@@ -158,38 +157,6 @@ func TestAPIStatsExport(t *testing.T) {
 		})
 	}
 
-	t.Run("Requesters", func(t *testing.T) {
-		ts, ok := timeSeries.(*db.TimeSeriesDB)
-		if !ok {
-			t.Skip("requires ClickHouse")
-		}
-		yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
-		if _, err := ts.Clickhouse.ExecContext(ctx, `INSERT INTO privatecaptcha.puzzle_stats_finalized
-			(expires_on, user_id, org_id, property_id, os, browser, browser_major, ip_family, ip_prefix,
-			 issued_puzzles, attempted_puzzles, successful_puzzles)
-			VALUES (?, ?, ?, ?, 'Linux', 'Firefox', 120, 4, 12582914, 3, 2, 1)`,
-			yesterday, user.ID, org.ID, property.ID); err != nil {
-			t.Fatal(err)
-		}
-		type requesterStats struct {
-			Requesters     []common.RequesterStat `json:"requesters"`
-			UniqueClients  uint64                 `json:"uniqueClients"`
-			UniqueNetworks uint64                 `json:"uniqueNetworks"`
-		}
-		stats, meta, err := requestResponseAPISuite[requesterStats](ctx, nil, http.MethodGet, propertyPath+"/reqstats/24h", apiKey)
-		if err != nil || !meta.Code.Success() {
-			t.Fatalf("requester stats failed: %v, %v", meta, err)
-		}
-		if stats.UniqueClients != 1 || stats.UniqueNetworks != 1 || len(stats.Requesters) != 2 {
-			t.Fatalf("unexpected requester stats: %+v", stats)
-		}
-		client, network := stats.Requesters[0], stats.Requesters[1]
-		if client.Browser != "Firefox" || client.BrowserMajor != 120 || network.Network != "192.0.0.0/16" ||
-			client.Issued != 3 || network.Issued != 3 || client.Verified != 1 || network.Verified != 1 {
-			t.Errorf("unexpected requester counts: %+v", stats.Requesters)
-		}
-	})
-
 	t.Run("AccessAndValidation", func(t *testing.T) {
 		unscopedOrg, _, err := store.Impl().CreateNewOrganization(ctx, "Outside stats key scope", user.ID)
 		if err != nil {
@@ -203,10 +170,9 @@ func TestAPIStatsExport(t *testing.T) {
 			{orgPath + "/stats/24h", "", http.StatusBadRequest},
 			{unscopedPath + "/stats/24h", apiKey, http.StatusForbidden},
 			{unscopedPath + propertySegment + "/stats/24h", apiKey, http.StatusForbidden},
-			{unscopedPath + propertySegment + "/reqstats/24h", apiKey, http.StatusForbidden},
 			{orgPath + "/stats/invalid", apiKey, http.StatusBadRequest},
 			{propertyPath + "/stats/invalid", apiKey, http.StatusBadRequest},
-			{propertyPath + "/reqstats/invalid", apiKey, http.StatusBadRequest},
+			{propertyPath + "/reqstats/24h", apiKey, http.StatusNotFound},
 		} {
 			resp, err := apiRequestSuite(ctx, nil, http.MethodGet, tc.path, tc.key)
 			if err != nil {
