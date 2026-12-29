@@ -87,8 +87,8 @@ function orgChartComponent() {
     const periodLength = {'24h': 1, '7d': 7, '30d': 30, '1y': 365};
     const evenTicks = function(_, index) { return index % 2; };
     const oddTicks = function(_, index) { return !(index % 2); };
-    const tickFilter = {'24h': evenTicks, '7d': evenTicks, '30d': evenTicks, '1y': oddTicks};
-    const tickFunction = {'24h': hourlyTicks, '7d': hourlyTicks, '30d': dayTicks, '1y': monthlyTicks};
+    const tickFilter = {'24h': evenTicks, '7d': () => true, '30d': evenTicks, '1y': oddTicks};
+    const tickFunction = {'24h': hourlyTicks, '7d': d3.utcFormat('%a'), '30d': dayTicks, '1y': monthlyTicks};
 
     const chartDimensions = function(element, bottom) {
         const margin = {top: 20, right: 30, bottom: bottom, left: 30};
