@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
+	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/db"
@@ -88,6 +91,63 @@ func (s *Server) getUserOrgs(w http.ResponseWriter, r *http.Request) {
 
 	orgsOutput := orgsToAPIOrgs(orgs, s.IDHasher, true /*only owned*/, orgID)
 	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: orgsOutput}, w, common.NoCacheHeaders)
+}
+
+func (s *Server) requestReadableOrg(w http.ResponseWriter, r *http.Request) *dbgen.Organization {
+	ctx := r.Context()
+	user, apiKey, err := s.requestUser(ctx, true /*read-only*/)
+	if err != nil {
+		s.sendHTTPErrorResponse(err, w)
+		return nil
+	}
+
+	org, level, err := s.requestOrg(user, r, false /*only owner*/, &apiKey.OrgID)
+	if err != nil {
+		if err == db.ErrInvalidInput {
+			s.sendAPIErrorResponse(ctx, common.StatusOrgIDInvalidError, r, w)
+		} else {
+			s.sendHTTPErrorResponse(err, w)
+		}
+		return nil
+	}
+
+	if level.Valid && level.AccessLevel == dbgen.AccessLevelInvited {
+		slog.WarnContext(ctx, "User is only invited, not a member of this org", "orgID", org.ID, "userID", user.ID)
+		s.sendHTTPErrorResponse(db.ErrPermissions, w)
+		return nil
+	}
+	return org
+}
+
+func (s *Server) getOrgStats(w http.ResponseWriter, r *http.Request) {
+	org := s.requestReadableOrg(w, r)
+	if org == nil {
+		return
+	}
+	period, ok := common.PeriodFromPath(r)
+	if !ok {
+		s.sendHTTPErrorResponse(db.ErrInvalidInput, w)
+		return
+	}
+
+	ctx := r.Context()
+	// One top series plus the "Others" series covers all properties.
+	stats, err := s.TimeSeries.RetrieveOrgStatsByPeriod(ctx, org.ID, period, 1)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve organization stats", "orgID", org.ID, common.ErrAttr(err))
+		s.sendHTTPErrorResponse(err, w)
+		return
+	}
+
+	totals := make(map[string]int)
+	for _, point := range stats.Points {
+		totals[point.Timestamp.UTC().Format(time.RFC3339)] += point.RequestsCount
+	}
+	data := make([]apiStatsPoint, 0, len(totals))
+	for _, timestamp := range slices.Sorted(maps.Keys(totals)) {
+		data = append(data, apiStatsPoint{timestamp: totals[timestamp]})
+	}
+	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: data}, w, common.NoCacheHeaders)
 }
 
 func (s *Server) postNewOrg(w http.ResponseWriter, r *http.Request) {

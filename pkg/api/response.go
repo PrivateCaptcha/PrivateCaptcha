@@ -144,3 +144,11 @@ type apiPropertyOutput struct {
 	AllowSubdomains          bool   `json:"allow_subdomains,omitempty"`
 	AllowLocalhost           bool   `json:"allow_localhost,omitempty"`
 }
+
+type apiStatsPoint map[string]int
+
+type apiPropertyStatsOutput struct {
+	Requested []apiStatsPoint `json:"requested"`
+	Verified  []apiStatsPoint `json:"verified"`
+	Failed    []apiStatsPoint `json:"failed"`
+}

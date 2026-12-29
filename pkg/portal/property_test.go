@@ -930,7 +930,7 @@ func TestRetrievePropertiesSorted(t *testing.T) {
 }
 
 func TestPropertyStatsWithOnlyFailures(t *testing.T) {
-	if !hasPropertyStatsData([]*common.TimePeriodStat{{FailedVerifiesCount: 1}}) {
+	if !common.HasPropertyStatsData([]*common.TimePeriodStat{{FailedVerifiesCount: 1}}) {
 		t.Fatal("a period with only failed verifications should show chart data")
 	}
 }

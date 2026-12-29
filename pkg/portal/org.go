@@ -679,7 +679,8 @@ func (s *Server) getOrgStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := s.BuildOrgStatsResponse(ctx, org, periodFromPath(ctx, r))
+	period, _ := common.PeriodFromPath(r)
+	response, err := s.BuildOrgStatsResponse(ctx, org, period)
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to retrieve organization stats", common.ErrAttr(err))
 		status := http.StatusInternalServerError

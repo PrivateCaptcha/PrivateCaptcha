@@ -418,6 +418,43 @@ paths:
           description: API key rate limited
       security:
         - ApiKeyAuth: []
+  /org/{org_id}/stats/{period}:
+    get:
+      tags:
+        - org
+      summary: Export organization puzzle request totals
+      description: Enterprise only. Requires a Portal API key. Returns the number of puzzle requests across all properties in the organization for each bucket with traffic.
+      operationId: get-org-stats
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/StatsPeriod"
+      responses:
+        "200":
+          description: Organization puzzle request totals
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [meta, data]
+                properties:
+                  meta:
+                    $ref: "#/components/schemas/ResponseMetadata"
+                  data:
+                    $ref: "#/components/schemas/PuzzleStatsSeries"
+        "400":
+          description: Invalid API key format or unsupported period
+        "403":
+          description: API key not found or user does not have access to this organization
+        "429":
+          description: API key rate limited
+        "503":
+          description: Statistics are temporarily unavailable
+      security:
+        - ApiKeyAuth: []
   /org/{org_id}/properties:
     get:
       tags:
@@ -611,9 +648,81 @@ paths:
           description: API key rate limited
       security:
         - ApiKeyAuth: []
+  /org/{org_id}/property/{property_id}/stats/{period}:
+    get:
+      tags:
+        - properties
+      summary: Export property puzzle statistics
+      description: Enterprise only. Requires a Portal API key. Returns requested puzzles, successful verifications, and failed verifications for the property.
+      operationId: get-property-stats
+      parameters:
+        - name: org_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: property_id
+          in: path
+          required: true
+          schema:
+            type: string
+        - $ref: "#/components/parameters/StatsPeriod"
+      responses:
+        "200":
+          description: Property puzzle statistics
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/APIResponse"
+                  - type: object
+                    properties:
+                      data:
+                        $ref: "#/components/schemas/PropertyPuzzleStats"
+        "400":
+          description: Invalid API key format or unsupported period
+        "403":
+          description: API key not found or user does not have access to this property in this organization
+        "429":
+          description: API key rate limited
+        "503":
+          description: Statistics are temporarily unavailable
+      security:
+        - ApiKeyAuth: []
 
 components:
+  parameters:
+    StatsPeriod:
+      name: period
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [24h, 7d, 30d, 1y]
   schemas:
+    PuzzleStatsSeries:
+      type: array
+      description: Chronological counts. Each object has one UTC RFC3339 key marking the start of the bucket. Buckets are hourly for 24h, daily for 7d and 30d, and monthly for 1y. An empty series is returned as an empty array.
+      items:
+        type: object
+        minProperties: 1
+        maxProperties: 1
+        additionalProperties:
+          type: integer
+          minimum: 0
+      example:
+        - "2026-06-10T12:00:00Z": 42
+        - "2026-06-10T13:00:00Z": 18
+    PropertyPuzzleStats:
+      type: object
+      required: [requested, verified, failed]
+      properties:
+        requested:
+          $ref: "#/components/schemas/PuzzleStatsSeries"
+        verified:
+          $ref: "#/components/schemas/PuzzleStatsSeries"
+        failed:
+          $ref: "#/components/schemas/PuzzleStatsSeries"
     SiteVerifyResponse:
       type: object
       required:
