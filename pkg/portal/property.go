@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -43,10 +42,10 @@ const (
 	propertyAuditLogsTabIndex          = 4
 	activeSubscriptionForPropertyError = "You need an active subscription to create new properties."
 	// Period endpoint constants
-	PeriodEndpointToday = "24h"
-	PeriodEndpointWeek  = "7d"
-	PeriodEndpointMonth = "30d"
-	PeriodEndpointYear  = "1y"
+	PeriodEndpointToday = common.PeriodEndpointToday
+	PeriodEndpointWeek  = common.PeriodEndpointWeek
+	PeriodEndpointMonth = common.PeriodEndpointMonth
+	PeriodEndpointYear  = common.PeriodEndpointYear
 )
 
 type difficultyLevelsRenderContext struct {
@@ -671,13 +670,8 @@ func (s *Server) propertyStatsScope(w http.ResponseWriter, r *http.Request) (*db
 		return nil, nil, 0
 	}
 
-	return org, property, periodFromPath(ctx, r)
-}
-
-func hasPropertyStatsData(stats []*common.TimePeriodStat) bool {
-	return slices.ContainsFunc(stats, func(st *common.TimePeriodStat) bool {
-		return st.RequestsCount > 0 || st.VerifiesCount > 0 || st.FailedVerifiesCount > 0
-	})
+	period, _ := common.PeriodFromPath(r)
+	return org, property, period
 }
 
 func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
@@ -693,7 +687,7 @@ func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !hasPropertyStatsData(stats) {
+	if !common.HasPropertyStatsData(stats) {
 		stats = nil
 	}
 	response := PropertyStatsResponse{
@@ -730,7 +724,7 @@ func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Reques
 	// NOTE: it is possible that on cache miss we will return something and then on cached entry we will hit this if
 	// (this is reconciled on client-side that hides user-agent data if the main data is empty)
 	// In any case this is a very special edge-case due to absent hourly aggregate table in ClickHouse (details below)
-	if points, ok := s.TimeSeries.GetCachedPropertyStatsByPeriod(ctx, orgID, property.ID, period); ok && !hasPropertyStatsData(points) {
+	if points, ok := s.TimeSeries.GetCachedPropertyStatsByPeriod(ctx, orgID, property.ID, period); ok && !common.HasPropertyStatsData(points) {
 		common.SendJSONResponse(ctx, w, PropertyUserAgentStatsResponse{
 			Browsers: []common.UserAgentCount{},
 			OSes:     []common.UserAgentCount{},
@@ -761,9 +755,7 @@ func (s *Server) getPropertyUserAgentStats(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Request) {
-	switch r.PathValue(common.ParamPeriod) {
-	case PeriodEndpointToday, PeriodEndpointWeek, PeriodEndpointMonth, PeriodEndpointYear:
-	default:
+	if _, ok := common.PeriodFromPath(r); !ok {
 		http.Error(w, http.StatusText(http.StatusBadRequest), http.StatusBadRequest)
 		return
 	}
@@ -783,13 +775,7 @@ func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	response := PropertyRequesterStatsResponse{Requesters: rows}
-	for _, row := range rows {
-		if row.Network == "" {
-			response.UniqueClients = row.GroupCount
-		} else {
-			response.UniqueNetworks = row.GroupCount
-		}
-	}
+	response.UniqueClients, response.UniqueNetworks = common.RequesterGroupCounts(rows)
 	common.SendJSONResponse(ctx, w, response, common.NoCacheHeaders)
 }
 

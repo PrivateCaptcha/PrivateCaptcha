@@ -382,23 +382,6 @@ func formsToUserForms(ctx context.Context, forms []*dbgen.Form, hasher common.Id
 	return result
 }
 
-func periodFromPath(ctx context.Context, r *http.Request) common.TimePeriod {
-	periodStr := r.PathValue(common.ParamPeriod)
-	switch periodStr {
-	case PeriodEndpointToday:
-		return common.TimePeriodToday
-	case PeriodEndpointWeek:
-		return common.TimePeriodWeek
-	case PeriodEndpointMonth:
-		return common.TimePeriodMonth
-	case PeriodEndpointYear:
-		return common.TimePeriodYear
-	default:
-		slog.ErrorContext(ctx, "Incorrect period argument", "period", periodStr)
-		return common.TimePeriodToday
-	}
-}
-
 func parseRequestsPerMinute(ctx context.Context, value string) (int16, error) {
 	i, err := strconv.ParseInt(value, 10, 16)
 	if err != nil {
@@ -444,7 +427,7 @@ func (s *Server) getFormStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	period := periodFromPath(ctx, r)
+	period, _ := common.PeriodFromPath(r)
 	etagBucket := time.Now().UTC().Truncate(5 * time.Minute).Format(time.RFC3339)
 	etag := common.GenerateETag(strconv.Itoa(int(user.ID)), strconv.Itoa(int(org.ID)), strconv.Itoa(int(form.ID)), period.String(), etagBucket)
 	if etagHeader := r.Header.Get(common.HeaderIfNoneMatch); len(etagHeader) > 0 && (etagHeader == etag) {

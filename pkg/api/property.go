@@ -1214,38 +1214,28 @@ func (s *Server) getOrgProperties(w http.ResponseWriter, r *http.Request) {
 	s.sendAPISuccessResponseEx(ctx, response, w, cacheHeaders)
 }
 
-func (s *Server) getOrgProperty(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	user, apiKey, err := s.requestUser(ctx, true /*read-only*/)
-	if err != nil {
-		s.sendHTTPErrorResponse(err, w)
-		return
-	}
-
-	org, level, err := s.requestOrg(user, r, false /*only owner*/, &apiKey.OrgID)
-	if err != nil {
-		if err == db.ErrInvalidInput {
-			s.sendAPIErrorResponse(ctx, common.StatusOrgIDInvalidError, r, w)
-		} else {
-			s.sendHTTPErrorResponse(err, w)
-		}
-		return
-	}
-
-	if level.Valid && level.AccessLevel == dbgen.AccessLevelInvited {
-		slog.WarnContext(ctx, "User is only invited, not a member of this org", "orgID", org.ID, "userID", user.ID)
-		s.sendHTTPErrorResponse(db.ErrPermissions, w)
-		return
+func (s *Server) requestReadableProperty(w http.ResponseWriter, r *http.Request) *dbgen.Property {
+	org := s.requestReadableOrg(w, r)
+	if org == nil {
+		return nil
 	}
 
 	property, err := s.requestProperty(org, r)
 	if err != nil {
 		if (err == db.ErrSoftDeleted) || (err == db.ErrInvalidInput) || (err == db.ErrDisabled) ||
 			(err == db.ErrNegativeCacheHit) || (err == db.ErrRecordNotFound) {
-			s.sendAPIErrorResponse(ctx, common.StatusPropertyIDInvalidError, r, w)
+			s.sendAPIErrorResponse(r.Context(), common.StatusPropertyIDInvalidError, r, w)
 		} else {
 			s.sendHTTPErrorResponse(err, w)
 		}
+		return nil
+	}
+	return property
+}
+
+func (s *Server) getOrgProperty(w http.ResponseWriter, r *http.Request) {
+	property := s.requestReadableProperty(w, r)
+	if property == nil {
 		return
 	}
 
@@ -1264,5 +1254,72 @@ func (s *Server) getOrgProperty(w http.ResponseWriter, r *http.Request) {
 		MaxReplayCount:           int(property.MaxReplayCount),
 	}
 
-	s.sendAPISuccessResponse(ctx, data, w)
+	s.sendAPISuccessResponse(r.Context(), data, w)
+}
+
+func (s *Server) getPropertyStats(w http.ResponseWriter, r *http.Request) {
+	property := s.requestReadableProperty(w, r)
+	if property == nil {
+		return
+	}
+	period, ok := common.PeriodFromPath(r)
+	if !ok {
+		s.sendHTTPErrorResponse(db.ErrInvalidInput, w)
+		return
+	}
+
+	ctx := r.Context()
+	stats, err := s.TimeSeries.RetrievePropertyStatsByPeriod(ctx, property.OrgID.Int32, property.ID, period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve property stats", "propertyID", property.ID, common.ErrAttr(err))
+		s.sendHTTPErrorResponse(err, w)
+		return
+	}
+
+	if !common.HasPropertyStatsData(stats) {
+		stats = nil
+	}
+	data := apiPropertyStatsOutput{
+		Requested: make([]apiStatsPoint, len(stats)),
+		Verified:  make([]apiStatsPoint, len(stats)),
+		Failed:    make([]apiStatsPoint, len(stats)),
+	}
+	for i, point := range stats {
+		timestamp := point.Timestamp.UTC().Format(time.RFC3339)
+		data.Requested[i] = apiStatsPoint{timestamp: point.RequestsCount}
+		data.Verified[i] = apiStatsPoint{timestamp: point.VerifiesCount}
+		data.Failed[i] = apiStatsPoint{timestamp: point.FailedVerifiesCount}
+	}
+	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: data}, w, common.NoCacheHeaders)
+}
+
+func (s *Server) getPropertyRequesterStats(w http.ResponseWriter, r *http.Request) {
+	property := s.requestReadableProperty(w, r)
+	if property == nil {
+		return
+	}
+	period, ok := common.PeriodFromPath(r)
+	if !ok {
+		s.sendHTTPErrorResponse(db.ErrInvalidInput, w)
+		return
+	}
+
+	ctx := r.Context()
+	rows, err := s.TimeSeries.RetrievePropertyRequesterStats(ctx, property.OrgOwnerID.Int32, property.OrgID.Int32, property.ID, period)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve property requester stats", "propertyID", property.ID, common.ErrAttr(err))
+		s.sendHTTPErrorResponse(err, w)
+		return
+	}
+
+	if rows == nil {
+		rows = []common.RequesterStat{}
+	}
+	clients, networks := common.RequesterGroupCounts(rows)
+	data := apiPropertyRequesterStatsOutput{
+		Requesters:     rows,
+		UniqueClients:  clients,
+		UniqueNetworks: networks,
+	}
+	s.sendAPISuccessResponseEx(ctx, &APIResponse{Data: data}, w, common.NoCacheHeaders)
 }

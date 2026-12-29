@@ -1,8 +1,20 @@
 package common
 
-import "time"
+import (
+	"log/slog"
+	"net/http"
+	"slices"
+	"time"
+)
 
 const OrgStatsOtherPropertyID int32 = -1
+
+const (
+	PeriodEndpointToday = "24h"
+	PeriodEndpointWeek  = "7d"
+	PeriodEndpointMonth = "30d"
+	PeriodEndpointYear  = "1y"
+)
 
 type TimePeriod int
 
@@ -12,6 +24,23 @@ const (
 	TimePeriodMonth TimePeriod = iota
 	TimePeriodYear  TimePeriod = iota
 )
+
+func PeriodFromPath(r *http.Request) (TimePeriod, bool) {
+	period := r.PathValue(ParamPeriod)
+	switch period {
+	case PeriodEndpointToday:
+		return TimePeriodToday, true
+	case PeriodEndpointWeek:
+		return TimePeriodWeek, true
+	case PeriodEndpointMonth:
+		return TimePeriodMonth, true
+	case PeriodEndpointYear:
+		return TimePeriodYear, true
+	default:
+		slog.ErrorContext(r.Context(), "Incorrect period argument", "period", period)
+		return TimePeriodToday, false
+	}
+}
 
 func (tp TimePeriod) String() string {
 	switch tp {
@@ -35,6 +64,12 @@ type TimePeriodStat struct {
 	FailedVerifiesCount int
 }
 
+func HasPropertyStatsData(stats []*TimePeriodStat) bool {
+	return slices.ContainsFunc(stats, func(st *TimePeriodStat) bool {
+		return st.RequestsCount > 0 || st.VerifiesCount > 0 || st.FailedVerifiesCount > 0
+	})
+}
+
 type UserAgentCount struct {
 	Name  string `json:"name"`
 	Count uint64 `json:"count"`
@@ -56,6 +91,17 @@ type RequesterStat struct {
 	Verified     uint64  `json:"verified"`
 	RequestShare float64 `json:"requestShare"`
 	GroupCount   uint64  `json:"-"`
+}
+
+func RequesterGroupCounts(rows []RequesterStat) (clients, networks uint64) {
+	for _, row := range rows {
+		if row.Network == "" {
+			clients = row.GroupCount
+		} else {
+			networks = row.GroupCount
+		}
+	}
+	return clients, networks
 }
 
 type OrgPropertyTimePeriodStat struct {
