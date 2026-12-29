@@ -334,8 +334,9 @@ func stubOrgStatsHandler(w http.ResponseWriter, r *http.Request) {
 	timestamp := func(i int) time.Time { return now.Add(-time.Duration(i) * time.Hour) }
 	switch r.PathValue(common.ParamPeriod) {
 	case portal.PeriodEndpointWeek:
-		points = 28
-		timestamp = func(i int) time.Time { return now.Add(-time.Duration(i) * 6 * time.Hour) }
+		points = 7
+		now = now.Truncate(24 * time.Hour)
+		timestamp = func(i int) time.Time { return now.AddDate(0, 0, -i) }
 	case portal.PeriodEndpointMonth:
 		points = 30
 		timestamp = func(i int) time.Time { return now.AddDate(0, 0, -i) }
