@@ -261,6 +261,12 @@ watch-docker:
 clean-docker:
 	@$(DOCKER) compose -f docker/docker-compose.base.yml down -v --remove-orphans
 
+find-local-2fa:
+	@PGPASSWORD="$${PGPASSWORD:-postgres}" psql -h localhost -p "$(TEST_PG_PORT)" \
+		-U "$${PG_ADMIN_USER:-postgres}" -d privatecaptcha -Atc \
+		"SELECT challenge_code FROM backend.sessions WHERE challenge_code IS NOT NULL AND challenge_expires_at > NOW() ORDER BY challenge_expires_at DESC LIMIT 1"
+
+
 find-docker-2fa:
 	@$(DOCKER) compose -f docker/docker-compose.base.yml exec -T postgres psql -U postgres -d privatecaptcha -Atc "SELECT challenge_code FROM backend.sessions WHERE challenge_code IS NOT NULL AND challenge_expires_at > NOW() ORDER BY challenge_expires_at DESC LIMIT 1"
 
