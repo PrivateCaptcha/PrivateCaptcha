@@ -133,13 +133,14 @@ type userAPIKey struct {
 
 type settingsAPIKeysRenderContext struct {
 	SettingsCommonRenderContext
-	Name        string
-	NameError   string
-	OrgError    string
-	Keys        []*userAPIKey
-	ExpiredKeys []*userAPIKey
-	Orgs        []*UserOrg
-	CreateOpen  bool
+	Name                   string
+	NameError              string
+	OrgError               string
+	Keys                   []*userAPIKey
+	ExpiredKeys            []*userAPIKey
+	Orgs                   []*UserOrg
+	CreateOpen             bool
+	CanCreatePortalAPIKeys bool
 }
 
 type settingsNotificationsRenderContext struct {
@@ -540,7 +541,7 @@ func (s *Server) deleteAccount(w http.ResponseWriter, r *http.Request) {
 	}(common.CopyTraceID(ctx, context.Background()))
 }
 
-func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.User) *settingsAPIKeysRenderContext {
+func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.User, limits apiKeyLimits) *settingsAPIKeysRenderContext {
 	commonCtx := s.CreateSettingsCommonRenderContext(common.APIKeysEndpoint, user)
 
 	keys, expiredKeys, err := s.Store.Impl().RetrieveUserAPIKeysWithExpired(ctx, user.ID, recentExpiredAPIKeysLimit)
@@ -551,6 +552,7 @@ func (s *Server) createAPIKeysSettingsModel(ctx context.Context, user *dbgen.Use
 
 	renderCtx := &settingsAPIKeysRenderContext{
 		SettingsCommonRenderContext: commonCtx,
+		CanCreatePortalAPIKeys:      limits.canCreatePortalAPIKeys,
 		Keys:                        make([]*userAPIKey, 0, len(keys)),
 		ExpiredKeys:                 make([]*userAPIKey, 0, len(expiredKeys)),
 	}
@@ -610,7 +612,8 @@ func (s *Server) getAPIKeysSettings(w http.ResponseWriter, r *http.Request) (*Vi
 		return nil, err
 	}
 
-	renderCtx := s.createAPIKeysSettingsModel(ctx, user)
+	limits := s.apiKeyLimits(ctx, user, false /*skip cache*/)
+	renderCtx := s.createAPIKeysSettingsModel(ctx, user, limits)
 
 	return &ViewModel{
 		Model:       renderCtx,
@@ -741,7 +744,8 @@ func (s *Server) postAPIKeySettings(w http.ResponseWriter, r *http.Request) (*Vi
 		return nil, ErrInvalidRequestArg
 	}
 
-	renderCtx := s.createAPIKeysSettingsModel(ctx, user)
+	limits := s.apiKeyLimits(ctx, user, true /*skip cache*/)
+	renderCtx := s.createAPIKeysSettingsModel(ctx, user, limits)
 
 	formName := strings.TrimSpace(r.FormValue(common.ParamName))
 	if len(formName) < 3 {
@@ -768,6 +772,14 @@ func (s *Server) postAPIKeySettings(w http.ResponseWriter, r *http.Request) (*Vi
 		slog.ErrorContext(ctx, "Failed to parse API Key scope", "scope", scopeStr, common.ErrAttr(err))
 		renderCtx.WarningMessage = "Failed to create API key with invalid scope."
 		return &ViewModel{Model: renderCtx, View: settingsAPIKeysContentTemplate, IsNew: false}, nil
+	}
+
+	if scope == dbgen.ApiKeyScopePortal && !limits.canCreatePortalAPIKeys {
+		renderCtx.WarningMessage = "Your current subscription does not allow creating Portal API keys."
+		return &ViewModel{
+			Model: renderCtx,
+			View:  settingsAPIKeysContentTemplate,
+		}, nil
 	}
 
 	daysParam := strings.ToLower(strings.TrimSpace(r.FormValue(common.ParamDays)))
@@ -800,7 +812,7 @@ func (s *Server) postAPIKeySettings(w http.ResponseWriter, r *http.Request) (*Vi
 	}
 
 	// current logic is that initial values will be set per plan and adjusted manually in DB if requested by customer
-	rate, burst := s.apiKeyRateLimits(ctx, user, scope)
+	rate, burst := limits.rateLimits(scope)
 	days := apiKeyDaysFromParam(ctx, r.FormValue(common.ParamDays))
 	tnow := time.Now().UTC()
 	period := time.Duration(days) * 24 * time.Hour
@@ -833,22 +845,47 @@ func (s *Server) postAPIKeySettings(w http.ResponseWriter, r *http.Request) (*Vi
 	return &ViewModel{Model: renderCtx, View: settingsAPIKeysContentTemplate, AuditEvents: singleAuditEvents(auditEvent), IsNew: false}, nil
 }
 
-func (s *Server) apiKeyRateLimits(ctx context.Context, user *dbgen.User, scope dbgen.ApiKeyScope) (float64, int32) {
-	rate := 1.0
-	var minBurst int32 = 5
-	if user.SubscriptionID.Valid {
-		minBurst = 20
-		if subscription, err := s.Store.Impl().RetrieveSubscription(ctx, user.SubscriptionID.Int32, false /*skip cache*/); err == nil {
-			if plan, err := s.PlanService.FindPlan(subscription.ExternalProductID, subscription.ExternalPriceID, s.Stage,
-				db.IsInternalSubscription(subscription.Source)); err == nil {
-				rate = plan.APIRequestsPerSecond(s.PlanService.IsSubscriptionTrialing(subscription.Status))
-				if scope != dbgen.ApiKeyScopePuzzle {
-					rate = max(1.0, math.Ceil(math.Log(rate)))
-				}
-			}
-		}
+type apiKeyLimits struct {
+	requestsPerSecond      float64
+	minBurst               int32
+	canCreatePortalAPIKeys bool
+}
+
+func (s *Server) apiKeyLimits(ctx context.Context, user *dbgen.User, skipCache bool) apiKeyLimits {
+	limits := apiKeyLimits{
+		requestsPerSecond: 1,
+		minBurst:          5,
 	}
-	return rate, max(minBurst, int32(rate*5))
+	if !user.SubscriptionID.Valid {
+		return limits
+	}
+
+	limits.minBurst = 20
+	subscription, err := s.Store.Impl().RetrieveSubscription(ctx, user.SubscriptionID.Int32, skipCache)
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to retrieve user subscription", "userID", user.ID, common.ErrAttr(err))
+		return limits
+	}
+	plan, err := s.PlanService.FindPlan(subscription.ExternalProductID, subscription.ExternalPriceID, s.Stage,
+		db.IsInternalSubscription(subscription.Source))
+	if err != nil {
+		slog.ErrorContext(ctx, "Failed to find billing plan for subscription", "subscriptionID", subscription.ID, common.ErrAttr(err))
+		return limits
+	}
+
+	trial := s.PlanService.IsSubscriptionTrialing(subscription.Status)
+	limits.requestsPerSecond = plan.APIRequestsPerSecond(trial)
+	limits.canCreatePortalAPIKeys = s.isEnterprise() && s.PlanService.IsSubscriptionActive(subscription.Status) &&
+		plan.SupportsPortalAPIKeys(trial)
+	return limits
+}
+
+func (limits apiKeyLimits) rateLimits(scope dbgen.ApiKeyScope) (float64, int32) {
+	rate := limits.requestsPerSecond
+	if scope != dbgen.ApiKeyScopePuzzle {
+		rate = max(1.0, math.Ceil(math.Log(rate)))
+	}
+	return rate, max(limits.minBurst, int32(rate*5))
 }
 
 func (s *Server) createAPIKeyExpiryNotifications(ctx context.Context, key *dbgen.APIKey, userKey *userAPIKey) error {

@@ -1442,6 +1442,22 @@ func TestRenderHTML(t *testing.T) {
 			matches:  []string{"foo", "Rotate, API key", "Delete, API key", "Recently expired API keys", "bar", "Expired", "scope: portal (read)", "My Org"},
 		},
 		{
+			path:       []string{common.SettingsEndpoint, common.APIKeysEndpoint, "supported"},
+			template:   settingsAPIKeysContentTemplate,
+			model:      &settingsAPIKeysRenderContext{CanCreatePortalAPIKeys: true},
+			selector:   `select[name="scope"] option:not([disabled])`,
+			matches:    []string{"Captcha verification", "Portal operations (read / write)", "Portal operations (read only)"},
+			enterprise: enterpriseOnly,
+		},
+		{
+			path:       []string{common.SettingsEndpoint, common.APIKeysEndpoint, "restricted"},
+			template:   settingsAPIKeysContentTemplate,
+			model:      &settingsAPIKeysRenderContext{},
+			selector:   `select[name="scope"] option[selected]:not([disabled]), select[name="scope"] option[disabled]`,
+			matches:    []string{"Captcha verification", "Portal operations (read / write)", "Portal operations (read only)"},
+			enterprise: enterpriseOnly,
+		},
+		{
 			path: []string{common.SettingsEndpoint, common.TabEndpoint, common.UsageEndpoint},
 			// NOTE: we use "tab" here instead of "page" because of <script> text and JS that breaks XML parser
 			template: settingsUsageTemplatePrefix + "tab.html",

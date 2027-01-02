@@ -451,6 +451,9 @@ func TestGetAPIKeysSettings(t *testing.T) {
 	if !ok {
 		t.Fatalf("Expected Model to be *settingsAPIKeysRenderContext, got %T", viewModel.Model)
 	}
+	if renderCtx.CanCreatePortalAPIKeys != server.isEnterprise() {
+		t.Errorf("Unexpected Portal key availability for the Core trial: %v", renderCtx.CanCreatePortalAPIKeys)
+	}
 
 	if len(renderCtx.Keys) != 2 {
 		t.Errorf("Expected both active keys from Postgres, got %d", len(renderCtx.Keys))
@@ -2076,6 +2079,116 @@ func TestPostAPIKeySettingsScopedKey(t *testing.T) {
 
 	if !foundScopedKey {
 		t.Error("Expected to find a scoped API key for the org")
+	}
+}
+
+func TestPortalAPIKeySubscription(t *testing.T) {
+	ctx := t.Context()
+	user := &dbgen.User{}
+	if server.apiKeyLimits(ctx, user, false).canCreatePortalAPIKeys {
+		t.Fatal("Portal key creation requires a subscription")
+	}
+
+	user.SubscriptionID = db.Int(-1)
+	key := db.SubscriptionCacheKey(user.SubscriptionID.Int32)
+	defer cache.Delete(ctx, key)
+	admin := server.PlanService.GetInternalAdminPlan()
+	_, priceID := admin.PriceIDs()
+	for _, tc := range []struct {
+		status  string
+		priceID string
+		allowed bool
+	}{
+		{billing.InternalStatusTrialing, priceID, server.isEnterprise()},
+		{billing.InternalStatusExpired, priceID, false},
+		{billing.InternalStatusTrialing, "unknown", false},
+	} {
+		sub := &dbgen.Subscription{
+			ID:                user.SubscriptionID.Int32,
+			Source:            dbgen.SubscriptionSourceInternal,
+			ExternalProductID: admin.ProductID(),
+			ExternalPriceID:   tc.priceID,
+			Status:            tc.status,
+		}
+		if err := cache.Set(ctx, key, sub); err != nil {
+			t.Fatal(err)
+		}
+		limits := server.apiKeyLimits(ctx, user, false)
+		if limits.canCreatePortalAPIKeys != tc.allowed {
+			t.Errorf("Portal key creation for status %q and price %q: got %v, want %v", tc.status, tc.priceID, limits.canCreatePortalAPIKeys, tc.allowed)
+		}
+	}
+}
+
+type paidPortalKeysPlan struct {
+	billing.Plan
+}
+
+func (paidPortalKeysPlan) SupportsPortalAPIKeys(trial bool) bool {
+	return !trial
+}
+
+func TestPortalAPIKeyPlanRestrictions(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test")
+	}
+
+	ctx := common.TraceContext(t.Context(), t.Name())
+	user, _, err := db_tests.CreateNewAccountForTest(ctx, store, t.Name(), testPlan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := http.NewServeMux()
+	server.Setup(portalDomain(), common.NoopMiddleware).Register(srv)
+	cookie, err := portal_tests.AuthenticateSuite(ctx, user.Email, srv, server.XSRF, server.Sessions)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	create := func(name, scope string) *settingsAPIKeysRenderContext {
+		t.Helper()
+		form := url.Values{
+			common.ParamName:  {name},
+			common.ParamScope: {scope},
+			common.ParamDays:  {"90"},
+		}
+		req := httptest.NewRequest("POST", "/settings/tab/apikeys/new", strings.NewReader(form.Encode()))
+		req.Header.Set(common.HeaderContentType, common.ContentTypeURLEncoded)
+		req.AddCookie(cookie)
+		vm, err := server.postAPIKeySettings(httptest.NewRecorder(), req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return vm.Model.(*settingsAPIKeysRenderContext)
+	}
+
+	if model := create("Existing", apiKeyScopePortal+apiKeyReadOnlySuffix); model.SuccessMessage == "" || !model.CanCreatePortalAPIKeys {
+		t.Fatal("Expected the Core trial to allow Portal keys")
+	}
+	original := server.PlanService
+	restricted := billing.NewPlanService(nil)
+	restricted.InternalPlans = []billing.Plan{paidPortalKeysPlan{Plan: testPlan}}
+	server.PlanService = restricted
+	t.Cleanup(func() { server.PlanService = original })
+
+	for _, scope := range []string{apiKeyScopePortal + apiKeyReadOnlySuffix, apiKeyScopePortal + apiKeyReadWriteSuffix} {
+		model := create(scope, scope)
+		if model.CanCreatePortalAPIKeys || model.WarningMessage == "" || model.SuccessMessage != "" {
+			t.Errorf("Expected creation to be blocked for %s", scope)
+		}
+		if len(model.Keys) != 1 || model.Keys[0].Name != "Existing" || model.Keys[0].Scope != apiKeyScopePortal {
+			t.Fatal("Expected the existing Portal key to remain available")
+		}
+	}
+	if model := create("Captcha", apiKeyScopePuzzle); model.SuccessMessage == "" {
+		t.Fatal("Expected captcha key creation to remain available")
+	}
+	keys, err := store.Impl().RetrieveUserAPIKeys(ctx, user.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("Expected only the existing Portal key and the captcha key, got %d keys", len(keys))
 	}
 }
 

@@ -605,7 +605,8 @@ func (s *Server) maybeCreateOnboardingAPIKey(sess *session.Session, r *http.Requ
 
 	const period = 365 * 24 * time.Hour
 	tnow := time.Now().UTC()
-	rate, burst := s.apiKeyRateLimits(ctx, user, dbgen.ApiKeyScopePuzzle)
+	limits := s.apiKeyLimits(ctx, user, false /*skip cache*/)
+	rate, burst := limits.rateLimits(dbgen.ApiKeyScopePuzzle)
 	var key *dbgen.APIKey
 	auditEvents, err := s.Store.WithTx(ctx, func(impl *db.BusinessStoreImpl) ([]*common.AuditLogEvent, error) {
 		// CreateAPIKey invalidates the user's key list. Keep a claim in the same

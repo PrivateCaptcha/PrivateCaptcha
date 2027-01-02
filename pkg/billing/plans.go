@@ -37,6 +37,7 @@ func (p *basePlan) PriceIDs() (string, string)              { return p.priceIDMo
 func (p *basePlan) TrialDays() int                          { return p.trialDays }
 func (p *basePlan) RequestsLimit(trial bool) int64          { return p.requestsLimit }
 func (p *basePlan) APIRequestsPerSecond(trial bool) float64 { return p.apiRequestsPerSecond }
+func (p *basePlan) SupportsPortalAPIKeys(trial bool) bool   { return true }
 func (p *basePlan) PropertiesLimit(trial bool) int          { return 50 }
 func (p *basePlan) FormsLimit(trial bool) int               { return 50 }
 func (p *basePlan) OrgsLimit(trial bool) int                { return p.orgsLimit }
@@ -63,6 +64,8 @@ type Plan interface {
 	OrgRulesLimit(trial bool) int
 	PropertyRulesLimit(trial bool) int
 	APIRequestsPerSecond(trial bool) float64
+	// SupportsPortalAPIKeys controls creation only. Existing keys remain usable.
+	SupportsPortalAPIKeys(trial bool) bool
 }
 
 type PlanService interface {

@@ -17,11 +17,11 @@
         <div>
             <label for="{{ .Const.Scope }}" class="pc-internal-form-label"> Scope </label>
             <div class="mt-2">
-                <select name="{{ .Const.Scope }}" x-model="selectedScope" class="w-full pc-internal-form-select">
+                <select id="{{ .Const.Scope }}" name="{{ .Const.Scope }}" x-model="selectedScope" class="w-full pc-internal-form-select">
                     <option value="{{ .Const.APIKeyScopePuzzle }}" selected="selected">Captcha verification</option>
                     {{ if $.Platform.Enterprise }}
-                    <option value="{{ .Const.APIKeyScopePortalReadWrite }}">Portal operations (read / write)</option>
-                    <option value="{{ .Const.APIKeyScopePortalReadOnly }}">Portal operations (read only)</option>
+                    <option value="{{ .Const.APIKeyScopePortalReadWrite }}" {{ if not .Params.CanCreatePortalAPIKeys }}disabled{{ end }}>Portal operations (read / write)</option>
+                    <option value="{{ .Const.APIKeyScopePortalReadOnly }}" {{ if not .Params.CanCreatePortalAPIKeys }}disabled{{ end }}>Portal operations (read only)</option>
                     {{ end }}
                 </select>
             </div>
