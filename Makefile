@@ -304,6 +304,7 @@ run-view-emails:
 view-portal: build-js build-widget-script copy-static-js build-view-portal
 	bin/viewportal
 
+# Set PC_PORT to override the default, or use PC_PORT= or PC_PORT=0 for an available port.
 run-view-portal:
 	reflex -r '^(pkg\/portal|web|cmd\/viewportal|pkg\/api)/' \
 		-R '^(web/static/js|web/node_modules)' \

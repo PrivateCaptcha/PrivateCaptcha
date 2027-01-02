@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"sort"
 	"strconv"
@@ -580,7 +581,11 @@ func main() {
 	// page list available at /list
 	router.HandleFunc("/list", listPages)
 
-	listener, err := net.Listen("tcp", ":0")
+	listenPort, ok := os.LookupEnv("PC_PORT")
+	if !ok {
+		listenPort = "10080"
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort("", listenPort))
 	if err != nil {
 		log.Fatalf("Failed to listen: %v", err)
 	}
