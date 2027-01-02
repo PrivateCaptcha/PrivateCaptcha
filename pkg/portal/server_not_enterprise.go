@@ -4,13 +4,10 @@ package portal
 
 import (
 	"context"
-	randv2 "math/rand/v2"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/common"
-	"github.com/PrivateCaptcha/PrivateCaptcha/pkg/db"
 	dbgen "github.com/PrivateCaptcha/PrivateCaptcha/pkg/db/generated"
 	"github.com/justinas/alice"
 )
@@ -63,25 +60,6 @@ func NewRuleRegistry() *RuleRegistry {
 	return &RuleRegistry{
 		conditions: make(map[string]ConditionRegistration),
 		actions:    make(map[string]ActionFormParser),
-	}
-}
-
-func newStubAuditLog() *UserAuditLog {
-	actions := []dbgen.AuditLogAction{dbgen.AuditLogActionAccess, dbgen.AuditLogActionCreate, dbgen.AuditLogActionUpdate,
-		dbgen.AuditLogActionDelete, dbgen.AuditLogActionUnknown}
-	tables := []string{db.TableNameProperties, db.TableNameOrgs, db.TableNameAPIKeys, db.TableNameUsers, db.TableNameOrgUsers}
-	sources := []string{string(dbgen.AuditLogSourcePortal), strings.ToUpper(string(dbgen.AuditLogSourceApi))}
-
-	return &UserAuditLog{
-		UserName:  "User",
-		UserEmail: "***@***.com",
-		Action:    string(actions[randv2.IntN(len(actions))]),
-		Source:    sources[randv2.IntN(len(sources))],
-		Property:  "",
-		Resource:  "***",
-		Value:     "",
-		TableName: string(tables[randv2.IntN(len(tables))]),
-		Time:      time.Now().Add(-time.Duration(randv2.IntN(60*24*3)) * time.Minute).Format(auditLogTimeFormat),
 	}
 }
 
@@ -172,25 +150,7 @@ func (s *Server) getFormAuditLogs(w http.ResponseWriter, r *http.Request) (*form
 }
 
 func (s *Server) CreateAuditLogsContext(ctx context.Context, user *dbgen.User, days int, page int) (*MainAuditLogsRenderContext, error) {
-	logs := make([]*UserAuditLog, 0)
-	const maxAuditLogs = 8
-	for i := 0; i < maxAuditLogs; i++ {
-		logs = append(logs, newStubAuditLog())
-	}
-
-	return &MainAuditLogsRenderContext{
-		CsrfRenderContext:  s.CreateCsrfContext(user),
-		AlertRenderContext: AlertRenderContext{},
-		AuditLogsRenderContext: AuditLogsRenderContext{
-			AuditLogs: logs,
-			Count:     len(logs),
-			PerPage:   perPageEventLogs,
-			Page:      0,
-		},
-		Days: days,
-		From: 1,
-		To:   len(logs),
-	}, nil
+	return s.auditLogsPreview(user, days), nil
 }
 
 func (s *Server) CreatePropertyRulesContext(w http.ResponseWriter, r *http.Request) (*PropertyRulesRenderContext, *common.AuditLogEvent, error) {

@@ -21,14 +21,8 @@
 <main class="-mt-32 flex flex-1">
     <div class="mx-auto flex w-full max-w-7xl flex-1 px-4 pb-12 sm:px-6 lg:px-8">
         <div class="pc-content-card flex flex-1">
-            <div id="auditlogs" class="pc-tab-content flex w-full flex-col{{ if not $.Platform.Enterprise }} relative{{ end }}">
+            <div id="auditlogs" class="pc-tab-content relative flex w-full flex-col">
                 {{ template "events.html" . }}
-                {{ if not $.Platform.Enterprise }}
-                <div class="pc-enterprise-overlay" aria-hidden="true"></div>
-                <div class="absolute inset-0 z-10">
-                    {{ template "enterprise.html" "Audit logs are only available in the enterprise edition of Private Captcha." }}
-                </div>
-                {{ end }}
             </div>
         </div>
     </div>

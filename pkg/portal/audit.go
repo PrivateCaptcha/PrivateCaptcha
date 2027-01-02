@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	randv2 "math/rand/v2"
 	"net/http"
 	"strconv"
 	"strings"
@@ -346,9 +347,65 @@ type MainAuditLogsRenderContext struct {
 	CsrfRenderContext
 	AlertRenderContext
 	AuditLogsRenderContext
-	From int
-	To   int
-	Days int
+	CanView bool
+	From    int
+	To      int
+	Days    int
+}
+
+func newStubAuditLog() *UserAuditLog {
+	actions := []dbgen.AuditLogAction{dbgen.AuditLogActionAccess, dbgen.AuditLogActionCreate, dbgen.AuditLogActionUpdate,
+		dbgen.AuditLogActionDelete, dbgen.AuditLogActionUnknown}
+	tables := []string{db.TableNameProperties, db.TableNameOrgs, db.TableNameAPIKeys, db.TableNameUsers, db.TableNameOrgUsers}
+	sources := []string{string(dbgen.AuditLogSourcePortal), strings.ToUpper(string(dbgen.AuditLogSourceApi))}
+
+	return &UserAuditLog{
+		UserName:  "User",
+		UserEmail: "***@***.com",
+		Action:    string(actions[randv2.IntN(len(actions))]),
+		Source:    sources[randv2.IntN(len(sources))],
+		Property:  "",
+		Resource:  "***",
+		Value:     "",
+		TableName: string(tables[randv2.IntN(len(tables))]),
+		Time:      time.Now().Add(-time.Duration(randv2.IntN(60*24*3)) * time.Minute).Format(auditLogTimeFormat),
+	}
+}
+
+func (s *Server) auditLogsPreview(user *dbgen.User, days int) *MainAuditLogsRenderContext {
+	logs := make([]*UserAuditLog, 8)
+	for i := range logs {
+		logs[i] = newStubAuditLog()
+	}
+
+	return &MainAuditLogsRenderContext{
+		CsrfRenderContext: s.CreateCsrfContext(user),
+		AuditLogsRenderContext: AuditLogsRenderContext{
+			AuditLogs: logs,
+			Count:     len(logs),
+			PerPage:   perPageEventLogs,
+		},
+		Days: days,
+		From: 1,
+		To:   len(logs),
+	}
+}
+
+func (s *Server) canViewAuditLogs(ctx context.Context, user *dbgen.User) bool {
+	return s.isEnterprise() && (s.CanViewAuditLogs == nil || s.CanViewAuditLogs(ctx, user))
+}
+
+func (s *Server) auditLogsContext(ctx context.Context, user *dbgen.User, days, page int) (*MainAuditLogsRenderContext, error) {
+	if !s.canViewAuditLogs(ctx, user) {
+		return s.auditLogsPreview(user, days), nil
+	}
+
+	renderCtx, err := s.AuditLogsFunc(ctx, user, days, page)
+	if err != nil {
+		return nil, err
+	}
+	renderCtx.CanView = true
+	return renderCtx, nil
 }
 
 func (s *Server) getAuditLogs(w http.ResponseWriter, r *http.Request) (*ViewModel, error) {
@@ -359,7 +416,7 @@ func (s *Server) getAuditLogs(w http.ResponseWriter, r *http.Request) (*ViewMode
 		return nil, err
 	}
 
-	renderCtx, err := s.AuditLogsFunc(ctx, user, 14, 0)
+	renderCtx, err := s.auditLogsContext(ctx, user, 14, 0)
 	if err != nil {
 		return nil, err
 	}

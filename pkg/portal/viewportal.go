@@ -366,6 +366,7 @@ func (s *Server) BuildViewPortalPages() []ViewPortalPage {
 				return &MainAuditLogsRenderContext{
 					CsrfRenderContext: token, AlertRenderContext: a,
 					AuditLogsRenderContext: auditLogsCtx,
+					CanView:                true,
 					From:                   1, To: len(auditLogs), Days: 14,
 				}
 			},

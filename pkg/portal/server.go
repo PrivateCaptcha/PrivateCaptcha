@@ -194,6 +194,7 @@ type Server struct {
 	CountryCodeHeader    common.ConfigItem
 	Argon2IDMemoryBudget common.ConfigItem
 	UserLimiter          api.UserLimiter
+	CanViewAuditLogs     func(context.Context, *dbgen.User) bool // Optional restriction for the account page and CSV export.
 	AuditLogsFunc        AuditLogsConstructor
 	AuditLogParser       AuditLogParser
 	PropertyRulesFunc    PropertyRulesConstructor

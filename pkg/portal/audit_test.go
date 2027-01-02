@@ -695,7 +695,7 @@ func TestGetAuditLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest("GET", "/events", nil)
+	req := httptest.NewRequest("GET", "/auditlogs", nil)
 	req.AddCookie(cookie)
 
 	w := httptest.NewRecorder()
@@ -715,6 +715,56 @@ func TestGetAuditLogs(t *testing.T) {
 
 	if len(viewModel.AuditEvents) == 0 {
 		t.Error("Expected AuditEvents to be populated")
+	}
+	if !viewModel.Model.(*MainAuditLogsRenderContext).CanView {
+		t.Error("Expected access by default in Enterprise")
+	}
+
+	originalCheck, originalConstructor := server.CanViewAuditLogs, server.AuditLogsFunc
+	t.Cleanup(func() {
+		server.CanViewAuditLogs = originalCheck
+		server.AuditLogsFunc = originalConstructor
+	})
+	allowed := false
+	server.CanViewAuditLogs = func(_ context.Context, u *dbgen.User) bool {
+		return allowed && u.ID == user.ID
+	}
+	calls := 0
+	server.AuditLogsFunc = func(context.Context, *dbgen.User, int, int) (*MainAuditLogsRenderContext, error) {
+		calls++
+		return &MainAuditLogsRenderContext{}, nil
+	}
+
+	vm, err := server.getAuditLogs(httptest.NewRecorder(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview := vm.Model.(*MainAuditLogsRenderContext); preview.CanView || len(preview.AuditLogs) == 0 {
+		t.Error("Expected a blocked preview with sample events")
+	}
+	for path, status := range map[string]int{
+		"/auditlogs/events?days=365&page=1": http.StatusOK,
+		"/auditlogs/export?days=365":        http.StatusForbidden,
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != status || rec.Header().Get("Content-Disposition") != "" {
+			t.Errorf("%s: expected %d without a CSV, got %d", path, status, rec.Code)
+		}
+	}
+	if calls != 0 {
+		t.Errorf("Denied requests called the audit log constructor %d times", calls)
+	}
+
+	allowed = true
+	vm, err = server.getAuditLogs(httptest.NewRecorder(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !vm.Model.(*MainAuditLogsRenderContext).CanView || calls != 1 {
+		t.Error("Expected the custom constructor to run once after access was granted")
 	}
 }
 

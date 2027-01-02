@@ -1,3 +1,4 @@
+{{ $canView := and .Platform.Enterprise .Params.CanView }}
 {{if .Params.ErrorMessage}}
 <div class="pb-5">{{template "error-message.html" .Params.ErrorMessage}}</div>
 {{else if .Params.SuccessMessage}}
@@ -14,21 +15,21 @@
     <div class="mt-4 sm:ml-16 sm:mt-0 sm:flex-none">
         <div class="flex flex-row gap-x-6 items-center">
             <select name="{{ .Const.Days }}"
-                {{ if $.Platform.Enterprise }}
+                {{ if $canView }}
                 hx-get="{{ partsURL $.Const.AuditLogsEndpoint $.Const.EventsEndpoint }}" hx-target="#auditlogs"
                 {{ else }}
                 disabled
                 {{end}}
-                class="pc-internal-form-select min-w-48 {{ if not $.Platform.Enterprise }}pc-internal-form-select-disabled{{end}}">
+                class="pc-internal-form-select min-w-48 {{ if not $canView }}pc-internal-form-select-disabled{{end}}">
                 {{ range list 14 30 90 180 365 }}
                 <option value="{{ . }}" {{ if eq $.Params.Days . }}selected="selected"{{ end }}>{{ . }} days</option>
                 {{ end }}
             </select>
-            <form action="{{ if $.Platform.Enterprise }}{{ partsURL $.Const.AuditLogsEndpoint $.Const.ExportEndpoint }}{{else}}#{{end}}" method="get" class="inline-flex shrink-0">
+            <form action="{{ if $canView }}{{ partsURL $.Const.AuditLogsEndpoint $.Const.ExportEndpoint }}{{else}}#{{end}}" method="get" class="inline-flex shrink-0">
                 <input type="hidden" name="{{ $.Const.Days }}" value="{{ $.Params.Days }}">
                 <button type="submit"
-                    {{ if not $.Platform.Enterprise }}disabled{{end}}
-                    class="pc-internal-form-button {{ if $.Platform.Enterprise }}pc-internal-form-button-secondary{{else}}pc-internal-form-button-disabled{{end}}">
+                    {{ if not $canView }}disabled{{end}}
+                    class="pc-internal-form-button {{ if $canView }}pc-internal-form-button-secondary{{else}}pc-internal-form-button-disabled{{end}}">
                     Export to CSV
                 </button>
             </form>
@@ -50,7 +51,7 @@
         to
         <span class="font-medium">{{.Params.To}}</span>
         of
-        <span class="font-medium">{{ if $.Platform.Enterprise }}{{.Params.Count}}{{else}}?{{end}}</span>
+        <span class="font-medium">{{ if $canView }}{{.Params.Count}}{{else}}?{{end}}</span>
         results
         </p>
     </div>
@@ -75,3 +76,9 @@
         </button>
     </div>
 </nav>
+{{ if not $canView }}
+<div class="pc-enterprise-overlay" aria-hidden="true"></div>
+<div class="absolute inset-0 z-10">
+    {{ template "events-access.html" . }}
+</div>
+{{ end }}

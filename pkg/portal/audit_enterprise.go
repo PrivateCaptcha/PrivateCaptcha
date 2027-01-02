@@ -54,7 +54,7 @@ func (s *Server) getAuditLogEvents(w http.ResponseWriter, r *http.Request) (*Vie
 		}
 	}
 
-	renderCtx, err := s.AuditLogsFunc(ctx, user, days, page)
+	renderCtx, err := s.auditLogsContext(ctx, user, days, page)
 	if err != nil {
 		return nil, err
 	}
@@ -73,6 +73,11 @@ func (s *Server) exportAuditLogsCSV(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.ErrorContext(ctx, "Failed to get session user for CSV export", common.ErrAttr(err))
 		s.RedirectError(http.StatusUnauthorized, w, r)
+		return
+	}
+
+	if !s.canViewAuditLogs(ctx, user) {
+		w.WriteHeader(http.StatusForbidden)
 		return
 	}
 
